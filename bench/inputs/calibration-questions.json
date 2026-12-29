@@ -1,0 +1,10 @@
+{
+  "bridge": "Why is there a gap between adjacent sections of a long steel bridge? Give an everyday example of the same effect.",
+  "dew": "이른 아침 풀잎에 이슬이 맺혔다가 낮이 되면 사라지는 과정을 쉬운 말로 설명해 주세요.",
+  "math": "어떤 기차가 시속 80km로 45분 달린 뒤 15분을 쉬고 시속 60km로 30분 달렸다. 전체 평균 속도를 풀이와 함께 구해 줘.",
+  "code": "Replace the round call in this Python function with int. Preserve whitespace. Return the function only, without fences.\n\ndef label_score(row, scale=10):\n    score = row[\"score\"] * scale\n    return round(score)\n",
+  "json": "Extract the following data as a JSON object. Use the keys city and station in this order, no markdown.\nCity: Sapporo\nStation: Odori",
+  "station": "Create a JSON object with the keys city, station, line and direction in that order. Use one line and no markdown.\nStation: Beomeosa\nLine: orange\nDirection: south\nCity: Busan",
+  "fix03": "Replace all calls to debug with info in this Python function. Keep the same whitespace and everything else unchanged. Return only the complete function without markdown.\n\ndef build_index(paths, cache):\n    for path in paths:\n        if path not in cache:\n            debug(\"opening\", path)\n            cache[path] = read(path)\n    return cache\n",
+  "rec04": "Extract these fields into a single JSON object. Use the keys author, title, publisher, edition, language in this exact order. Use only string values. Output only the JSON, on one line.\nPublisher: Hill Press\nAuthor: Dana Cole\nEdition: Third\nTitle: Trees of the North\nLanguage: French"
+}

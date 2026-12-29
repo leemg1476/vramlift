@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.patch text eol=lf -whitespace
+results/** linguist-generated
+bench/inputs/** linguist-generated

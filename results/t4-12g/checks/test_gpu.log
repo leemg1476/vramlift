@@ -1,0 +1,13 @@
+pat=0 codec=1 bytes/block=133 mismatch=0
+  ms=0.675203 GB/s output=110.723
+  ms=0.672898 GB/s output=111.102
+pat=0 codec=2 bytes/block=119.411 mismatch=0
+  ms=1.22805 GB/s output=60.8771
+  ms=1.24239 GB/s output=60.1747
+pat=1 codec=1 bytes/block=133 mismatch=0
+pat=1 codec=2 bytes/block=102 mismatch=0
+pat=2 codec=1 bytes/block=133 mismatch=0
+pat=2 codec=2 bytes/block=198 mismatch=0
+pat=3 codec=1 bytes/block=133 mismatch=0
+pat=3 codec=2 bytes/block=154.469 mismatch=0
+PASS in 0.728999s

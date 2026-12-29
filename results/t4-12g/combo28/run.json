@@ -1,0 +1,67 @@
+{
+ "args": [
+  "./combo1",
+  "--model",
+  "muse.gguf",
+  "--ctx",
+  "512",
+  "--parallel",
+  "1",
+  "--suffix",
+  "0",
+  "--kv",
+  "fp16",
+  "--kv-swa",
+  "fp16",
+  "--prefill-chunk",
+  "128",
+  "--jobs",
+  "runs/combo28/jobs.jsonl",
+  "--jobs-out",
+  "runs/combo28"
+ ],
+ "env": {
+  "STRATA_COMBO": "3",
+  "STRATA_MOVE": "850",
+  "STRATA_CODEC": "2",
+  "STRATA_CHECK": "0",
+  "GLIMMER_VRAM_GIB": "12",
+  "STRATA_TRACE": "runs/combo28/read.csv"
+ },
+ "gpu_start": "Tesla T4, 15360 MiB, 11840 MiB, 3073 MiB, 61, 1590 MHz, 38.32 W, 580.82.07",
+ "exe": "37b61017d94480848e92196bab114ffe8044b2a042a289f65bcddec9ccb58704",
+ "which": "all",
+ "loops": 1,
+ "teacher": null,
+ "time": 1798524853.9145033,
+ "nvml": {
+  "guard": {
+   "initial": [
+    15360,
+    0,
+    14913
+   ],
+   "context": [
+    15360,
+    105,
+    14808
+   ],
+   "guard_allocation_MiB": 2967,
+   "after": [
+    15360,
+    3073,
+    11840
+   ],
+   "cap_MiB": 12287,
+   "pid": 2952
+  },
+  "samples": 5765,
+  "period_s": 0.25,
+  "low_free_MiB": 109.8,
+  "peak_process_MiB": 11728.0,
+  "active_process_MiB": 11728
+ },
+ "status": 0,
+ "end": 1798526321.7093117,
+ "gpu_end": "Tesla T4, 15360 MiB, 11840 MiB, 3073 MiB, 75, 1590 MHz, 42.81 W, 580.82.07"
+}

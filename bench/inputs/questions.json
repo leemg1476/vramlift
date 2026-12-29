@@ -1,0 +1,142 @@
+{
+ "sky": [
+  "노을이 지는 시간에 하늘이 붉어지는 이유를 두 문장으로 설명해줘.",
+  48,
+  "ko"
+ ],
+ "library": [
+  "Write the opening paragraph of a story about a librarian who finds a train ticket inside an old book. Avoid stock phrases.",
+  48,
+  "en"
+ ],
+ "tin": [
+  "I have 18 red beads, 12 blue beads, and 6 green beads. What is the largest number of identical bags I can fill without any beads left over? Show your work.",
+  48,
+  "math"
+ ],
+ "snippet": [
+  "Write a short Python function that removes duplicate values from a list while retaining their original order. Return only Python code.",
+  48,
+  "new_code"
+ ],
+ "data": [
+  "Make a JSON object. Use the keys book, author, publisher and language in this order. Use plain JSON strings. No markdown.\nLanguage: Spanish\nPublisher: Sur\nBook: La costa\nAuthor: Alba Cruz",
+  48,
+  "json"
+ ],
+ "go": [
+  "Change the print calls in this Python function to report. Keep all other characters and whitespace intact. Output only the complete function, no markdown.\n\ndef log_progress(steps):\n    for step in steps:\n        if step % 5 == 0:\n            print(step)\n    print(\"done\")\n",
+  68,
+  "code"
+ ],
+ "list": [
+  "아래 재료에서 과일만 골라 한국어로 쉼표로 구분해서 적어줘. 목록 순서를 유지하고 다른 말은 쓰지 마.\n배, 감자, 고구마, 사과, 포도, 양배추, 라면, 수박, 바나나, 셀러리",
+  48,
+  "extraction"
+ ],
+ "translation": [
+  "Translate this Korean sentence into natural English. Give just the translation.\n그는 커다란 가방을 메고 새벽 첫 기차를 타기 위해 비가 내리는 골목길을 서둘러 걸었다.",
+  48,
+  "translation"
+ ],
+ "route": [
+  "집에서 회사까지 자전거로 다니려는 사람에게 출퇴근 경로를 고르는 기준을 알려 줘.",
+  48,
+  "ko"
+ ],
+ "essay": [
+  "Explain in one paragraph how a public library can design quieter places for readers while remaining welcoming to families.",
+  56,
+  "en"
+ ],
+ "sql": [
+  "Given a table orders(id, customer_id, amount, created_at), write a SQL query for the top five customers by total sales. Return SQL only.",
+  64,
+  "new_code"
+ ],
+ "bus": [
+  "한 버스 정류장에 A 버스는 12분마다, B 버스는 18분마다 온다. 9시에 두 버스가 동시에 왔다면 다음에 동시에 올 때가 언제인지 설명해 줘.",
+  56,
+  "math"
+ ],
+ "sea": [
+  "바다에서 돌아온 등대지기를 주인공으로 짧은 소설의 첫 문단을 써 줘. 첫 문장은 대화로 시작해 줘.",
+  56,
+  "ko"
+ ],
+ "hardware": [
+  "Explain the relationship between memory latency and bandwidth in CPU inference. Give an example where each one is important.",
+  56,
+  "en"
+ ],
+ "python": [
+  "Write a short Python function that counts word frequencies in a sentence, ignoring case. Return code only.",
+  56,
+  "new_code"
+ ],
+ "garden": [
+  "베란다에 식물을 기르려고 해. 화분 크기와 물을 주는 주기를 정할 때 무엇을 고려해야 하는지 알려 줘.",
+  56,
+  "ko"
+ ],
+ "rainbow": [
+  "무지개의 색깔은 왜 항상 같은 순서로 나타나는지 어린이도 이해하게 설명해 줘.",
+  64,
+  "ko"
+ ],
+ "bread": [
+  "Explain how a refrigerated loaf of bread can go stale faster. Use plain English and keep it to one paragraph.",
+  64,
+  "en"
+ ],
+ "camera": [
+  "Create the first paragraph of a mystery in which a photographer discovers a face in a picture of an empty room.",
+  64,
+  "en"
+ ],
+ "hobby": [
+  "퇴근 후에 스마트폰을 덜 보고 꾸준히 할 취미를 찾고 있어. 돈을 많이 쓰지 않고 시도해 볼 만한 방법을 이유와 함께 알려 줘.",
+  64,
+  "ko"
+ ],
+ "ratio": [
+  "가로와 세로의 비가 5대 3인 직사각형의 둘레가 64cm일 때 넓이가 얼마인지 풀이도 적어 줘.",
+  64,
+  "math"
+ ],
+ "dialogue": [
+  "Write a short conversation between two friends disagreeing about whether to take a map on a hike. Give them distinct voices.",
+  64,
+  "en"
+ ],
+ "seasons": [
+  "Why are the days longer in summer even when the clocks stay the same? Give a simple example.",
+  64,
+  "en"
+ ],
+ "bubble": [
+  "뜨거운 물이 들어 있는 컵을 창가에 두니 창문 안쪽에 작은 물방울이 맺혔어. 왜 그런지 짧게 알려줘.",
+  64,
+  "ko"
+ ],
+ "train": [
+  "마지막 열차가 떠난 뒤 역무원이 선로에서 이상한 소리를 듣는 이야기의 첫 문단을 써 줘.",
+  64,
+  "ko"
+ ],
+ "bookclub": [
+  "I am setting up a neighborhood book club where some people are nervous about speaking. Suggest practical ways to include everyone.",
+  64,
+  "en"
+ ],
+ "tiles": [
+  "A room is 4.8 meters long and 3.6 meters wide. If each square tile has a side of 30 centimeters, how many tiles cover the floor? Explain your calculation.",
+  64,
+  "math"
+ ],
+ "birthday": [
+  "오랫동안 연락을 못 한 친구의 생일이야. 어색하지 않게 안부를 묻고 축하하는 짧은 편지를 써 줘.",
+  64,
+  "ko"
+ ]
+}

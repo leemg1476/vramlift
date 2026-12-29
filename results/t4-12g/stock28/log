@@ -1,0 +1,33 @@
+[glimmer] hybrid CPU+GPU FFN active: 17 layers split (1254 groups, 3438.7 MiB RAM, 1 CPU workers)
+[glimmer] ready: arch=turing kv_global=fp16(res=0/13,host_mib=6.5) kv_swa=fp16 ctx=512 parallel=1 chunk=128 swa_ring=0 draft=0(host_sel=0,ring=0) suffix=0 fp8_pf=0 nvfp4_pf=0 tile_mib=32 bp_head=0 gpu_emb=1 cpu_ffn=17/1254 paged_pages=0
+rank 0 device bytes 11484791372 (10.70 GiB)
+[jobs] 1 warm tf=0 gen=17 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 2 sky tf=0 gen=49 pp=1.5tok/s dec=1.1tok/s draft=0/0
+[jobs] 3 library tf=0 gen=49 pp=1.5tok/s dec=1.2tok/s draft=0/0
+[jobs] 4 tin tf=0 gen=49 pp=1.6tok/s dec=1.1tok/s draft=0/0
+[jobs] 5 snippet tf=0 gen=41 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 6 data tf=0 gen=28 pp=1.5tok/s dec=1.1tok/s draft=0/0
+[jobs] 7 go tf=0 gen=32 pp=1.6tok/s dec=1.1tok/s draft=0/0
+[jobs] 8 list tf=0 gen=14 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 9 translation tf=0 gen=27 pp=1.6tok/s dec=1.1tok/s draft=0/0
+[jobs] 10 route tf=0 gen=49 pp=1.5tok/s dec=1.2tok/s draft=0/0
+[jobs] 11 essay tf=0 gen=57 pp=1.6tok/s dec=1.1tok/s draft=0/0
+[jobs] 12 sql tf=0 gen=29 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 13 bus tf=0 gen=57 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 14 sea tf=0 gen=51 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 15 hardware tf=0 gen=57 pp=1.5tok/s dec=1.2tok/s draft=0/0
+[jobs] 16 python tf=0 gen=46 pp=1.6tok/s dec=1.1tok/s draft=0/0
+[jobs] 17 garden tf=0 gen=57 pp=1.7tok/s dec=1.1tok/s draft=0/0
+[jobs] 18 rainbow tf=0 gen=65 pp=1.7tok/s dec=1.2tok/s draft=0/0
+[jobs] 19 bread tf=0 gen=57 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 20 camera tf=0 gen=65 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 21 hobby tf=0 gen=65 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 22 ratio tf=0 gen=65 pp=1.7tok/s dec=1.2tok/s draft=0/0
+[jobs] 23 dialogue tf=0 gen=65 pp=1.5tok/s dec=1.2tok/s draft=0/0
+[jobs] 24 seasons tf=0 gen=65 pp=1.5tok/s dec=1.2tok/s draft=0/0
+[jobs] 25 bubble tf=0 gen=65 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 26 train tf=0 gen=65 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 27 bookclub tf=0 gen=65 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 28 tiles tf=0 gen=65 pp=1.6tok/s dec=1.2tok/s draft=0/0
+[jobs] 29 birthday tf=0 gen=65 pp=1.6tok/s dec=1.1tok/s draft=0/0
+[jobs] summary: total=29 ok=29 failed=0 nan=0 out=runs/stock28

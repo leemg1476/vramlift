@@ -1,0 +1,107 @@
+diff --git a/engine/src/glimmer/CMakeLists.txt b/engine/src/glimmer/CMakeLists.txt
+--- a/engine/src/glimmer/CMakeLists.txt
++++ b/engine/src/glimmer/CMakeLists.txt
+@@ -427,6 +427,8 @@
+   )
+   set(_glimmer_gpu_srcs
+     glimmer_engine.cu
++    combo.cu
++    combo_host.cpp
+     nc_kquant_kernels.cu
+     glimmer_vision_cuda.cu
+     ${_glimmer_volta_srcs}
+@@ -548,3 +550,5 @@
+   add_test(NAME glimmer_unit_tests COMMAND glimmer_unit_tests)
+   set_tests_properties(glimmer_unit_tests PROPERTIES SKIP_RETURN_CODE 77)
+ endif()
++
++set_source_files_properties(combo_host.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-ffp-contract=off")
+diff --git a/engine/src/glimmer/glimmer_engine.cu b/engine/src/glimmer/glimmer_engine.cu
+--- a/engine/src/glimmer/glimmer_engine.cu
++++ b/engine/src/glimmer/glimmer_engine.cu
+@@ -16,6 +16,7 @@
+ #include "glimmer_bitplane_head.cuh"
+ #include "glimmer_cond_loop.cuh"
+ #include "glimmer_cpu_ffn.hpp"
++#include "combo.hpp"
+ #include "glimmer_cpu_selector.hpp"
+ #include "glimmer_dp4a_pp.cuh"
+ #include "glimmer_dp4a_t16.cuh"
+@@ -1404,6 +1405,7 @@
+     GlimmerEngineOptions options;
+     GlimmerRuntimeFlags flags;
+     GlimmerModelData model;
++    combo::State experiment;
+     EngineRuntimeInfo rt_info;
+ 
+     int max_ctx = 4096;
+@@ -2051,6 +2053,7 @@
+         load_opts.tiles70_sm70 = volta_tiles70;
+         // 4. Load target (+ optional DFlash-2 draft) weights with placement options.
+         model.load(opts.target_gguf, opts.draft_gguf, opts.gpus, split_override, load_opts);
++        experiment.setup(model, parallel_slots);
+ 
+         // 5. Validate loaded model dimensions & contracts.
+         const auto& cfg = model.cfg;
+@@ -2966,6 +2969,7 @@
+ 
+         // 12b. Ada sm_89 init-time solo CUDA Graph pre-capture (zero first-request capture tax!).
+         prewarm_solo_graphs_ada();
++        experiment.ready();
+         volta_table_guard.active = false;
+     }
+ 
+@@ -2977,6 +2981,7 @@
+             if (ws[d].copy_in_stream) cudaStreamSynchronize(ws[d].copy_in_stream);
+         }
+         cudaSetDevice(0);
++        experiment.finish();
+         cond_loop.reset();
+         if (graph_verify16_raw) { cudaGraphDestroy(graph_verify16_raw); graph_verify16_raw = nullptr; }
+         if (graph_draft_raw) { cudaGraphDestroy(graph_draft_raw); graph_draft_raw = nullptr; }
+@@ -4381,6 +4386,30 @@
+ 
+     void run_gpu_ffn_slice(DeviceWorkspace& w, int l, const GlimmerLayerWeights& lw,
+                            int T, int ff_dim, bool is_batched_decode) {
++        if (experiment.enabled && unsigned(l)<52 && experiment.packed[l] && &lw == &model.layers[l]) {
++            if (T == 1 && experiment.direct[l]) {
++                if (!w.ffn_q8_1) throw std::runtime_error("compact FFN requires Q8_1 scratch");
++                if (!w.q8_1_valid) glimmer_quantize_q8_1(w.x_norm, w.q8_1, model.cfg.n_embd, 1, w.stream);
++                w.q8_1_valid = true;
++                experiment.decode(l,w.q8_1,w.ffn_q8_1,w.branch,w.stream);
++                if (!experiment.check) {
++                    w.q8_1_valid = false;
++                    w.x_f16_fmt = ActBufFormat::Invalid;
++                    prof_op_cat = -1;
++                    return;
++                }
++            }
++            GlimmerLayerWeights temp;
++            experiment.expand(l,lw,temp,w.stream);
++            run_native_gpu_ffn(w,l,temp,T,ff_dim,is_batched_decode);
++            if (T == 1 && experiment.direct[l]) experiment.verify_gpu(l,w.branch,w.stream);
++            return;
++        }
++        run_native_gpu_ffn(w,l,lw,T,ff_dim,is_batched_decode);
++    }
++
++    void run_native_gpu_ffn(DeviceWorkspace& w, int l, const GlimmerLayerWeights& lw,
++                            int T, int ff_dim, bool is_batched_decode) {
+         const int H = model.cfg.n_embd;
+         const bool prepacked_gu = (T >= 1 && T <= 3 &&
+                                    lw.wffn_gate.nvfp4_prepacked && lw.wffn_up.nvfp4_prepacked);
+@@ -5054,9 +5083,13 @@
+         tag.layer = l;
+         tag.slot = slot;
+         tag.epoch = host_ffn_pool->current_epoch();
++        const bool use_combo = (experiment.enabled && T == 1 && unsigned(l)<52 && experiment.cpu[l]);
++        if (use_combo) experiment.before(l,p,w.copy_out_stream);
+         host_ffn_pool->dispatch(tag, [&](int wid, int nw) {
+-            cpu_ffn_slice_worker(p, wid, nw);
++            if (use_combo) experiment.worker(l,p,wid,nw);
++            else cpu_ffn_slice_worker(p, wid, nw);
+         });
++        if (use_combo) experiment.after(l,p);
+ 
+         // 4. Async H2D of Y_cpu into private d_y_cpu[slot] on copy_in_stream (after previous GPU read finished).
+         if (w.slot_y_consumed_pending[slot]) {
