@@ -44,4 +44,8 @@ python -m unittest discover -s tests
 
 새 Colab T4 런타임에서 [노트북](notebooks/VRAMLift.ipynb)을 엽니다. 기본 설정은 2문항이며 `all`을 선택하면 28문항 전체를 실행합니다. 모델 파일은 약 15.69 GB입니다.
 
+## 라이선스
+
+VRAMLift는 [MIT 라이선스](LICENSE)로 배포합니다.
+
 [Strata 원본 라이선스](third_party/Strata-LICENSE)와 [실험 세부 조건](docs/benchmark.md)을 확인할 수 있습니다.

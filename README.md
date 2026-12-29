@@ -48,4 +48,8 @@ python -m pip install nvidia-ml-py
 python bench/run.py --suite first --download --output work/smoke
 ```
 
+## License
+
+VRAMLift is released under the [MIT License](LICENSE).
+
 The patch is independent of upstream Strata. The repository includes the [Strata MIT notice](third_party/Strata-LICENSE). The model weights remain with their publisher.
