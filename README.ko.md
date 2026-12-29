@@ -1,10 +1,21 @@
 # VRAMLift
 
-[English](README.md) · [실험 재현 방법](docs/benchmark.md) · [Colab에서 열기](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/VRAMLift.ipynb)
+[English](README.md) · [실험 재현 방법](docs/benchmark.md) · [Muse Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/VRAMLift.ipynb)
+
+## 모델별 지원 범위
+
+| 모델 | 적용 대상 | 검증 범위 |
+|---|---|---|
+| [Muse-Glimmer 1.5 30B](docs/benchmark.md) | Strata Glimmer | T4의 VRAM을 12 GiB로 제한한 28개 질문 비교 |
+| [Qwen4-35B-A3B](qwen4/README.ko.md) | Strata `q4_lite`, UD-Q4_K_M | 40개 층, 전문가 122개, CPU에서 출력 1,499,136개 비트 일치. GPU 실행 미검증 |
+
+Qwen4는 라우터가 선택한 전문가에 별도 캐시를 사용합니다. 원본 가중치 값을 보존하면서 표본의 gate·up 저장량을 **2.36%** 줄였습니다. [Qwen4 CUDA 검증 노트북](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb)
+
+## Muse-Glimmer 1.5 30B
 
 VRAMLift는 GPU에 있는 가중치를 무손실 압축하고, 확보한 공간에 CPU가 맡던 가중치 일부를 올리는 [Strata Glimmer](https://github.com/Niko1221/Strata/tree/464a7bde8c67caf98a65a971fa8bc9856720941c/engine/src/glimmer) 실험용 패치입니다. 기존 52층 구조와 양자화된 가중치 값을 유지합니다.
 
-## 측정 결과
+## Muse 측정 결과
 
 Colab Tesla T4 한 대의 VRAM을 12 GiB로 제한하고 원본과 수정본을 순서대로 실행했습니다. Muse-Glimmer 1.5 30B INT4 Q4_K 모델에서 한 번에 요청 하나를 처리했고 추측 디코딩은 껐습니다.
 
@@ -21,7 +32,7 @@ Colab Tesla T4 한 대의 VRAM을 12 GiB로 제한하고 원본과 수정본을 
 
 [문항별 결과](results/t4-12g/questions.csv) · [52개 층 배치](results/t4-12g/layers.csv) · [원본 실행 기록](results/t4-12g/stock28) · [수정본 실행 기록](results/t4-12g/combo28)
 
-## 절감 원리
+## Muse 절감 원리
 
 - GPU의 FFN 가중치를 [가역 압축](src/lossless.cuh)해 약 1,286 MiB를 확보합니다. 이 중 약 214 MiB는 복원 작업 공간입니다.
 - CPU 담당 1,254개 그룹 가운데 850개의 [gate·up 계산](src/combo.cu)을 GPU로 옮깁니다. 중간 활성값 계산과 CPU 담당 down 연산은 유지합니다.

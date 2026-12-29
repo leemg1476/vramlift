@@ -2,7 +2,18 @@
 
 **More weights in VRAM. Fewer reads from RAM.**
 
-[한국어](README.ko.md) · [Reproduce the benchmark](docs/benchmark.md) · [Open in Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/VRAMLift.ipynb)
+[한국어](README.ko.md) · [Reproduce the benchmark](docs/benchmark.md) · [Muse in Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/VRAMLift.ipynb)
+
+## Choose a model
+
+| Model | Integration | Evidence |
+|---|---|---|
+| [Muse-Glimmer 1.5 30B](docs/benchmark.md) | Strata Glimmer | Full 28-prompt comparison on a 12 GiB capped T4 |
+| [Qwen4-35B-A3B](qwen4/README.md) | Strata `q4_lite`, UD-Q4_K_M | 40 layers, 122 experts, 1,499,136 bit-exact projection outputs on CPU. GPU execution pending |
+
+The [Qwen4 port](qwen4/) uses a separate routed-expert cache and preserves the model's original quantized values. Its sampled gate/up storage decreased **2.36%**. [Open the Qwen4 CUDA check in Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb).
+
+## Muse-Glimmer 1.5 30B
 
 VRAMLift is an experimental patch for [Strata Glimmer](https://github.com/Niko1221/Strata/tree/464a7bde8c67caf98a65a971fa8bc9856720941c/engine/src/glimmer). It losslessly packs the GPU's existing Q4_K weights, uses the space to move more feed-forward work to the GPU, and skips CPU weight columns whose quantized input is exactly zero.
 
@@ -31,7 +42,7 @@ python bench/verify.py
 python -m unittest discover -s tests
 ```
 
-## How it works
+## How the Muse patch works
 
 1. [Pack GPU weights](src/lossless.cuh). The model has repeated Q4_K coefficients. A reversible codec saves 1,285.7 MiB across the original GPU feed-forward matrices. The loader checks the representation and verifies reconstruction.
 2. [Move gate and up projections](src/combo.cu). Of the 1,254 groups originally assigned to the CPU, 850 now compute their gate and up projections on the GPU. The GPU reproduces the CPU's Q8_K input arithmetic. The CPU still applies the activation, requantizes and computes the host down projection.

@@ -1,0 +1,164 @@
+--- a/engine/include/strata/kernels/cpu/pool.hpp
++++ b/engine/include/strata/kernels/cpu/pool.hpp
+@@ -26,6 +26,7 @@
+ // the worker woke for, and a late worker's claim simply fails.  A claim that succeeds belongs to the current
+ // batch, whose description the host cannot change until that job's `done` has landed.
+ #pragma once
++#include "strata/vramlift_q4/job.hpp"
+ 
+ #if defined(STRATA_HAVE_Q4S)
+ #include "strata/core/q4s_header.hpp"
+@@ -75,6 +76,7 @@
+     /// (zero-copy mmap); when null on a kNativeTypeQ4s layer, `blob` starts with Q4sBlobHeader followed by body at +256.
+     const strata::core::Q4sBlobHeader* q4s = nullptr;
+ #endif
++    ::vramlift::q4::Job vl{};
+ };
+ 
+ /// How worker threads are allocated across physical/logical CPU cores (#272).  `All` is the layout the pool has
+--- a/engine/include/strata/core/expert_source.hpp
++++ b/engine/include/strata/core/expert_source.hpp
+@@ -20,6 +20,7 @@
+ //      internal offsets are compile-time constants and reading a 640-wide expert as a 2560-wide one walks off
+ //      the end into the next expert's bytes without faulting.
+ #pragma once
++#include "strata/vramlift_q4/job.hpp"
+ 
+ #include "strata/core/expert_cache.hpp"
+ #include "strata/core/pinned.hpp"
+@@ -739,6 +740,7 @@
+     const char* fail = nullptr;
+     int64_t fail_layer = -1;
+     int64_t fail_expert = -1;
++    ::vramlift::q4::Cache* vl_cache = nullptr;
+ };
+ 
+ /// `strata::core::PoolFn`, exactly.  Silent on failure BY SIGNATURE - see `ExpertDispatch::fail`.
+--- a/engine/src/kernels/cpu/pool.cpp
++++ b/engine/src/kernels/cpu/pool.cpp
+@@ -1,5 +1,6 @@
+ // src/kernels/cpu/pool.cpp - P2.S3: the CPU expert pool.  Read pool.hpp first; it explains the protocol.
+ #include "strata/kernels/cpu/pool.hpp"
++#include "strata/vramlift_q4/hook.hpp"
+ #include "strata/core/progress.hpp"
+ #include "strata/platform/aux_cpus.hpp"
+ #include "strata/kernels/cpu/expert_layout.hpp"
+@@ -1557,7 +1558,7 @@
+     } else if (mode_ == 5) {
+         float* ff[MAXT];
+         for (int t = 0; t < mjobs_[e].nt; ++t) ff[t] = sb.ff[t];
+-        if (narithmetic_ == NativeArithmetic::WindowInvariant)
++        if (::vramlift::q4::copy_ff(mjobs_[e], ff[0], r0, r1)) {} else if (narithmetic_ == NativeArithmetic::WindowInvariant)
+             native_gu_rows_invariant(*nfmt, mjobs_[e].blob, mjobs_[e].nact, mjobs_[e].nt, ff, r0, r1);
+         else
+             native_gu_rows(*nfmt, mjobs_[e].blob, mjobs_[e].nact, mjobs_[e].nt, ff, r0, r1);
+@@ -1570,7 +1571,7 @@
+     } else {
+         const void* hq[MAXT];
+         for (int t = 0; t < mjobs_[e].nt; ++t) hq[t] = sb.hq[t];
+-        if (narithmetic_ == NativeArithmetic::WindowInvariant)
++        if (::vramlift::q4::try_down(mjobs_[e], *nfmt, hq, narithmetic_, r0, r1)) {} else if (narithmetic_ == NativeArithmetic::WindowInvariant)
+             native_down_rows_invariant(*nfmt, mjobs_[e].blob, hq, mjobs_[e].nt, mjobs_[e].out, r0, r1);
+         else
+             native_down_rows(*nfmt, mjobs_[e].blob, hq, mjobs_[e].nt, mjobs_[e].out, r0, r1);
+@@ -1722,7 +1723,7 @@
+             q4s_gu_rows(*nfmt, *hdr, body, mjobs_[e].nact, mjobs_[e].nt, ff, r0, r1);
+         } else
+ #endif
+-        if (narithmetic_ == NativeArithmetic::WindowInvariant)
++        if (::vramlift::q4::copy_ff(mjobs_[e], ff[0], r0, r1)) {} else if (narithmetic_ == NativeArithmetic::WindowInvariant)
+             native_gu_rows_invariant(*nfmt, mjobs_[e].blob, mjobs_[e].nact, mjobs_[e].nt, ff, r0, r1);
+         else
+             native_gu_rows(*nfmt, mjobs_[e].blob, mjobs_[e].nact, mjobs_[e].nt, ff, r0, r1);
+@@ -1765,7 +1766,7 @@
+         q4s_down_rows(*nfmt, *hdr, body, hq, mjobs_[e].nt, mjobs_[e].out, r0, r1);
+     } else
+ #endif
+-    if (narithmetic_ == NativeArithmetic::WindowInvariant)
++    if (::vramlift::q4::try_down(mjobs_[e], *nfmt, hq, narithmetic_, r0, r1)) {} else if (narithmetic_ == NativeArithmetic::WindowInvariant)
+         native_down_rows_invariant(*nfmt, mjobs_[e].blob, hq, mjobs_[e].nt, mjobs_[e].out, r0, r1);
+     else
+         native_down_rows(*nfmt, mjobs_[e].blob, hq, mjobs_[e].nt, mjobs_[e].out, r0, r1);
+--- a/engine/src/core/expert_source.cpp
++++ b/engine/src/core/expert_source.cpp
+@@ -1,5 +1,6 @@
+ // src/core/expert_source.cpp - the adapter.  See the header for the three clauses of the contract.
+ #include "strata/core/expert_source.hpp"
++#include "strata/vramlift_q4/cache.hpp"
+ #include "strata/core/reference_placement.hpp"
+ #include "strata/core/expert_nibble.hpp"
+ #include "strata/core/tail_skip_default.hpp"
+@@ -6430,6 +6431,8 @@
+                 }
+                 jo = (int16_t) njobs++;
+                 ExpertJobMulti& nj = d.jobs_multi[(size_t) jo];
++                nj.vl = {};
++                nj.vl.id = e;
+                 nj.blob = b;
+                 nj.nt = 0;
+                 nj.fmt = nullptr;
+@@ -6453,6 +6456,7 @@
+                 const int16_t prev = jo;
+                 jo = (int16_t) njobs++;
+                 ExpertJobMulti& nj = d.jobs_multi[(size_t) jo];
++                nj.vl = {};
+                 nj.blob = d.jobs_multi[(size_t) prev].blob;
+                 nj.fmt = d.jobs_multi[(size_t) prev].fmt;
+ #if defined(STRATA_HAVE_Q4S)
+@@ -6472,6 +6476,8 @@
+     {
+         const auto b0 = std::chrono::steady_clock::now();
+         if (njobs > 0) {
++            if (native && d.vl_cache && n_tok == 1 && k == 8 && d.n_expert == 256)
++                d.vl_cache->prepare((int)d.layers, lay.fmt[(size_t)d.layers], d.jobs_multi.data(), njobs, arithmetic);
+             if (native) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs, arithmetic);
+             else d.pool->run_split_multi(d.jobs_multi.data(), njobs);
+             ++d.cold_batches;
+@@ -6517,6 +6523,8 @@
+     if (d.plan != nullptr) d.plan->cpu_jobs = njobs;
+     pt("run", njobs);
+     if (njobs > 0 && npend == 0) {
++        if (native && d.vl_cache && n_tok == 1 && k == 8 && d.n_expert == 256)
++            d.vl_cache->prepare((int)d.layers, lay.fmt[(size_t)d.layers], d.jobs_multi.data(), njobs, arithmetic);
+         if (native) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs, arithmetic);
+         else d.pool->run_split_multi(d.jobs_multi.data(), njobs);
+     }
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -84,6 +84,7 @@
+ #include "strata/core/coupled_draft.hpp"
+ #include "strata/core/mtp_slim.hpp"
+ #include "strata/core/expert_source.hpp"
++#include "strata/vramlift_q4/cache.hpp"
+ #include "strata/core/foresight_swap.hpp"
+ #include "strata/core/pinned.hpp"
+ #include "strata/core/pin_budget.hpp"
+@@ -11994,6 +11995,12 @@
+         o.expert_cache = 0;
+     }
+ #endif
++    const bool vl_allowed = native_pack && !multi_gpu && split_devs.empty() && !o.no_pool &&
++        o.spec >= 2 && o.suffix_draft == 0 && o.lookup_chain == 0 && o.mtp.empty() && !use_df2 &&
++        o.batch <= 1 && strata::core::q4_opt_enabled();
++    if (!vl_allowed && std::getenv("VRAMLIFT_QWEN4_MIB"))
++        std::fprintf(stderr, "vramlift: inactive, requires single GPU and no draft or lookup\n");
++    auto vl_cache = vl_allowed ? ::vramlift::q4::reserve() : nullptr;
+     strata::core::ExpertCache xcache;
+     // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
+     const bool auto_cache = o.expert_cache < 0;
+@@ -13950,6 +13957,7 @@
+     drive.d.split_rows = !o.no_split_rows;
+     drive.d.pool = &pool;
+     drive.d.src = srcp;
++    drive.d.vl_cache = vl_cache.get();
+     drive.d.n_expert = g.n_expert;
+     drive.d.jobs.resize((size_t) K);
+     // P1.8 (PR 4972, re-checked as residency changes): when every routed expert sits in the GPU caches the decode reads nothing
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -1456,3 +1456,5 @@
+ if(STRATA_BUILD_DSV41 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/dsv41/CMakeLists.txt")
+   add_subdirectory(src/dsv41 dsv41)
+ endif()
++
++include(src/vramlift_q4/strata.cmake)
