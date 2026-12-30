@@ -128,7 +128,7 @@ class Qwen4Comparison(unittest.TestCase):
                                   trunk=root / "trunk", ple=root / "ple", pack=root / "pack",
                                   profile=root / "profile", tokens=root / "prompt", slots=4096,
                                   reserve_mib=1024, max_new=3, context=2048, prefill=128,
-                                  workers=5, repeatable=True, direct=True, mib=128, after=3,
+                                  workers=5, repeatable=True, direct=True, gpu_down=False, mib=128, after=3,
                                   control=True, timeout=90, equal_iq4_budget=False)
             history = []
 
@@ -143,6 +143,7 @@ class Qwen4Comparison(unittest.TestCase):
                     self.assertEqual(env["STRATA_" + key], expected)
                 self.assertEqual(env.get("VRAMLIFT_QWEN4_MIB"), None if base else "128")
                 self.assertEqual(env.get("VRAMLIFT_QWEN4_DIRECT"), None if base else "1")
+                self.assertEqual(env.get("VRAMLIFT_QWEN4_GPU_DOWN"), None if base else "0")
                 out = self.stdout
                 text = "strata: repeatable mode ON (STRATA_REPEATABLE=1): CPU\n"
                 text += "strata generate: expert cache 4096 slots, 6.50 GiB\n" + self.stats
@@ -222,7 +223,7 @@ class Qwen4Comparison(unittest.TestCase):
     def test_desktop_export_and_pooled_metrics(self):
         v = runpy.run_path(str(ROOT / "results" / "qwen4-35b-a3b" / "verify.py"))
         header = v["DESKTOP_HEADER"]
-        self.assertIn('string Columns = "' + header + '"', (CODE / "windows/Result.cs").read_text(encoding="utf-8"))
+        self.assertIn('string Columns = "' + v["R4_HEADER"] + '"', (CODE / "windows/Result.cs").read_text(encoding="utf-8"))
         raw = ("1 128 4096 128 3 1 3092.2 3468.7 25108 25108 5645 120 6157697024 "
                "133693440 0 5645 128 1 133693440 133693440 3053.7 1")
         row, = v["desktop_rows"]([header, raw])
@@ -271,14 +272,71 @@ class Qwen4Comparison(unittest.TestCase):
         self.assertEqual(cross["expert_budget_mib"], 7072)
         self.assertAlmostEqual(cross["speed_ratio"], 24000 / 22460.3)
         self.assertAlmostEqual(cross["repeated_baseline_ratio"], 24400 / 22460.3)
+        self.assertAlmostEqual(cross["faster_baseline_ratio"], 24000 / 22460.3)
+        alt = [dict(base[0], control_ms="5600")] + base[1:]
+        self.assertAlmostEqual(compare_exports(alt, rows)["faster_baseline_ratio"], 23600 / 22460.3)
         self.assertAlmostEqual(cross["read_saving_pct"], 100 * (1 - 247819796480 / (4*48000*1703936)))
         base[0]["control_equal"] = "no"
         self.assertNotIn("repeated_baseline_ratio", compare_exports(base, rows))
+        self.assertNotIn("faster_baseline_ratio", compare_exports(base, rows))
         for invalid in ([], base[:3], base[:3]+base[:1], [dict(r, primary_slots="4351") for r in base],
                         [dict(r, tokens="255", matches="255") for r in base],
                         [dict(r, prompt="custom") for r in base]):
             with self.assertRaises(ValueError):
                 compare_exports(invalid, rows)
+
+    def test_full_panel_accounting(self):
+        gu, down, slot = compare.IQ4_GU, compare.IQ4_DOWN, compare.IQ4_SLOT
+        log = (f"vramlift-account: jobs=8 gu={8*gu} down={8*down}\n"
+               f"vramlift-full: admitted=2 down_bytes={2*down} fallback=1\n"
+               f"vramlift: candidates=8 admitted=2 gu_raw={2*gu} gu_payload={2*gu} admission_reads={2*slot} "
+               f"gu_hits=3 gu_checks=1 gu_avoided={2*gu} down_rows=4096 down_checked_rows=2048 "
+               f"down_extra=-{down} failed=0\n")
+        result = compare.parse_run(self.stdout, log, patched=True)
+        self.assertEqual(result["gpu_down"], dict(admitted_bytes=2*down, fallback_jobs=1, used_jobs=2))
+        self.assertEqual(result["cpu_expert_logical_bytes"], 8*slot + down)
+        for bad in (log.replace("fallback=1", "fallback=0"), log.replace("down_extra=-", "down_extra="),
+                    log.replace("checked_rows=2048", "checked_rows=2047"), log.replace("admitted=2", "admitted=4")):
+            with self.assertRaises(ValueError):
+                compare.parse_run(self.stdout, bad, patched=True)
+        out = self.stdout.replace("7 3 9", "7 248046 9") + "follow    1 of 3 emitted tokens differ from the argmax\n"
+        audit = (log.replace("gu_checks=1", "gu_checks=3").replace(f"gu_avoided={2*gu}", "gu_avoided=0")
+                 .replace("checked_rows=2048", "checked_rows=4096").replace(f"down_extra=-{down}", "down_extra=0"))
+        trace = audit + "vramlift-diff: position=3\n"
+        data = compare.parse_run(out, trace, patched=True, follow=True)
+        self.assertEqual((data["first_diff"], data["first_end"]), (3, 2))
+        self.assertEqual((data["through_end_tokens"], data["through_end_matches"]), (2, 2))
+        for bad in (audit, trace.replace("position=3", "position=4"),
+                    trace.replace("checked_rows=4096", "checked_rows=2048")):
+            with self.assertRaises(ValueError):
+                compare.parse_run(out, bad, patched=True, follow=True)
+
+    def test_desktop_r4_pair(self):
+        v = runpy.run_path(str(ROOT / "results" / "qwen4-35b-a3b" / "verify.py"))
+        def parse(line):
+            row, = v["desktop_rows"]([v["R4_HEADER"], line])
+            return row
+        raw = ("1 3 3104 2028 3 2 150.0 125.0 8 8 3 2 2228224 3407872 -589824 3 3 1 "
+               "2228224 2228224 153.0 1 3104 4096 2048 1 4096 1 2 2 0 2")
+        cross = raw.replace("8 8 3", "7 8 3").replace("153.0 1 3104", "- - 4352")
+        a, b = parse(raw), parse(cross)
+        self.assertEqual(a["method"], "full")
+        self.assertEqual(v["measure"](a)["through_end_pct"], 100)
+        self.assertEqual(v["measure"](b)["speed_ratio"], 1.2)
+        changed = dict(b, matches="2", first_diff="3", sequence_equal="no")
+        self.assertAlmostEqual(v["measure"](changed)["same_prefix_pct"], 200/3)
+        self.assertEqual(v["measure"](changed)["through_end_pct"], 100)
+        v["check_pairs"]([a, changed])
+        for bad in ([], [a], [a, a], [b, a], [a, dict(b, candidate_ms="100.0")],
+                    [a, dict(b, prompt="travel")], [a, dict(b, build="r3")]):
+            with self.assertRaises(ValueError):
+                v["check_pairs"](bad)
+        with self.assertRaises(ValueError):
+            v["summarize"]([a, b])
+        for name, value in dict(ref_slots="4300", test_end="1", audit_down="4097", down_extra="0",
+                                admission_reads="2228224", first_diff="3", fallback="0", live_matches="3").items():
+            with self.assertRaises(ValueError):
+                v["measure"](dict(b, **{name: value}))
 
     def test_accounting(self):
         base = compare.parse_run(self.stdout, self.stats, patched=False)

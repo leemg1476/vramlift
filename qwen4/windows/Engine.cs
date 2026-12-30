@@ -56,9 +56,12 @@ namespace VRAMLift {
             return String.Join("\r\n", parts.Skip(Math.Max(0, parts.Length - lines)).Select(x =>
                 x.Length <= 240 ? x : x.Substring(0, 236) + " ..."));
         }
-        internal Result Run(int mode, int[] reference = null, bool replay = false) {
+        internal Result Run(int mode, int[] reference = null, bool replay = false, bool budget = false) {
             if (replay && mode != 0) throw new ArgumentException("The control must use Strata.");
             string name = replay ? "baseline_repeat" : Names[mode];
+            if (budget && mode != 0 && mode != 2) throw new ArgumentException("Invalid budget pass");
+            if (budget) name = "budget_" + name;
+            int slots = budget && mode == 0 ? Result.BudgetSlots(primary,tier) : primary;
             cancellation.ThrowIfCancellationRequested();
             string dir = Path.Combine(DirectoryName, name);
             Directory.CreateDirectory(dir);
@@ -85,7 +88,7 @@ namespace VRAMLift {
             env["VL_RESERVE"] = reserve.ToString();
             env["VL_TIER"] = tier.ToString();
             env["VL_AFTER"] = threshold.ToString();
-            env["VL_PRIMARY"] = primary.ToString();
+            env["VL_PRIMARY"] = slots.ToString();
             env["VL_DIRECT"] = direct.ToString();
             int rc;
             using (var process = Process.Start(info)) {
@@ -119,7 +122,7 @@ namespace VRAMLift {
             if (rc != 0) throw new InvalidOperationException(name + " 종료 코드 0x" + rc.ToString("X8") + detail);
             try {
                 Result parsed = Result.Parse(stdout, stderr, mode, length, direct);
-                if (primary > 0 && parsed.Slots != primary)
+                if (slots > 0 && parsed.Slots != slots)
                     throw new InvalidDataException("고정한 GPU 전문가 수와 실제 사용한 수가 다릅니다.");
                 return parsed;
             }

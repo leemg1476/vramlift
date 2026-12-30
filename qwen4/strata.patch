@@ -183,6 +183,15 @@
      drive.d.n_expert = g.n_expert;
      drive.d.jobs.resize((size_t) K);
      // P1.8 (PR 4972, re-checked as residency changes): when every routed expert sits in the GPU caches the decode reads nothing
+@@ -38458,6 +38466,8 @@
+                 if (sfx_on) sfx.append(outv[(size_t) i]);
+                 if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
+                 eos = o.stop_eos && std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
++                if (vl_cache && !follow.empty() && fdiff[(size_t) i])
++                    std::fprintf(stderr, "vramlift-diff: position=%lld\n", (long long) follow_emitted + 1);
+                 if (!follow.empty()) { follow_differ += fdiff[(size_t) i]; ++follow_emitted; }
+             }
+             if(cli_ticket.id) {
 --- a/engine/CMakeLists.txt
 +++ b/engine/CMakeLists.txt
 @@ -1456,3 +1456,5 @@

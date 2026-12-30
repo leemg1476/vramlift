@@ -22,13 +22,38 @@ namespace VRAMLift {
             Result a = Result.Parse(Output, Account, 0, 3);
             Result b = Result.Parse(Output, Account + Tier, 1, 3);
             string forced = Output + "follow    1 of 3 emitted tokens differ from the argmax\r\n";
-            string checkedAll = Account + Tier.Replace("gu_checks=1", "gu_checks=3").Replace("gu_avoided=500", "gu_avoided=0");
+            string checkedAll = "vramlift-diff: position=3\r\n" + Account + Tier.Replace("gu_checks=1", "gu_checks=3").Replace("gu_avoided=500", "gu_avoided=0");
             Result c = Result.Parse(forced, checkedAll, 2, 3);
             Require(a.Bytes == 1700 && b.Bytes == 1380 && b.Speed == 20 && c.Mismatches == 1);
             Require(Result.Compare(a, b, c).Contains("2/3"));
             Require(Result.Control(a, a).Contains("3/3"));
-            string row = Result.Row(1,128,3,false,a,b,c,a);
-            Require(row.Split(' ').Length == Result.Columns.Split(' ').Length && row.EndsWith("200 180 150.0 1"));
+            string row = Result.Row(1,128,3,0,a,b,c,a);
+            Require(row.Split(' ').Length == Result.Columns.Split(' ').Length && row.EndsWith("200 180 150.0 1 4096 0 0 0 0 0 0 0 3 2"));
+            var early = Result.Parse(forced.Replace("7 3 9","7 248046 9"),checkedAll,2,3);
+            Require(early.LiveCount == 2 && early.FirstDiff == 3 && early.LiveMisses == 0);
+            Reject(() => Result.Parse(forced,checkedAll.Replace("position=3","position=0"),2,3));
+            Reject(() => Result.Parse(forced,checkedAll.Replace("position=3","position=4"),2,3));
+            Reject(() => Result.Parse(forced,checkedAll.Replace("vramlift-diff","missing"),2,3));
+            Require(Result.BudgetSlots(3104,2028) == 4352);
+            Require(Result.BudgetSlots(4096,416) == 4352);
+            Require(Result.BudgetSlots(640,6032) == 4352);
+            Require(Result.BudgetSlots(1536,4576) == 4352);
+            var larger = Result.Parse(Output,Account.Replace("4096 slots","4352 slots"),0,3);
+            Require(Result.Compare(larger,b,c,416).Contains("2/3"));
+            Reject(() => Result.Compare(larger,b,c,13));
+            Reject(() => Result.Compare(larger,b,c));
+            Require(Result.Parse(Output.Replace("7 3 9","7 248046 9"),Account,0,3).EndAt == 2);
+            string gpu = Account + "vramlift-test: GPU down vs AVX2 PASS rows=8192\r\n" +
+                         "vramlift-full: admitted=2 down_bytes=1179648 fallback=1\r\n" +
+                         Tier.Replace("direct=0","direct=1").Replace("gu_raw=200","gu_raw=2228224")
+                             .Replace("gu_payload=180","gu_payload=2228224").Replace("admission_reads=200","admission_reads=3407872")
+                             .Replace("gu_avoided=500","gu_avoided=2228224").Replace("down_checked_rows=0 down_extra=-20",
+                             "down_rows=4096 down_checked_rows=2048 down_extra=-589824");
+            var hot = Result.Parse(Output,gpu,1,3,2);
+            Require(hot.DownRows == 4096 && hot.Fallback == 1 && hot.DownExtra == -589824);
+            Reject(() => Result.Parse(Output,gpu.Replace("fallback=1","fallback=0"),1,3,2));
+            Reject(() => Result.Parse(Output,gpu.Replace("rows=8192","rows=0"),1,3,2));
+            Reject(() => Result.Parse(Output,gpu.Replace("down_extra=-589824","down_extra=0"),1,3,2));
             Result changed = Result.Parse(Output.Replace("7 3 9", "7 8 9"), Account, 0, 3);
             Require(Result.Control(a, changed).Contains("1/3"));
             Reject(() => Result.Control(a, b));

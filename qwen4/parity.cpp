@@ -196,6 +196,7 @@ int main(int argc, char** argv) try {
 #ifdef VL_TEST_CUDA
     vramlift::q4::graph_check(false);
     vramlift::q4::graph_check(true);
+    vramlift::q4::graph_check(true,true);
     gpu = vramlift::q4::make_device(16u << 20);
     std::cerr << "CUDA gate/up and AVX2 down\n";
 #else

@@ -2,6 +2,7 @@
 """One greedy prompt, a matched baseline and an independent same-prefix check."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ def parse_run(stdout, stderr, *, patched, follow=False):
         raise ValueError("missing token IDs, timing or window histogram")
     tokens = list(map(int, ids[1].split()))
     ms = float(timing[2])
-    if len(tokens) != int(timing[1]) or not tokens or ms <= 0:
+    if len(tokens) != int(timing[1]) or not tokens or not (0 < ms < math.inf):
         raise ValueError("invalid decode count or time")
     pairs = [(int(k), int(v)) for k, v in re.findall(r"T(\d+):(\d+)", hist[1]) if int(v)]
     if len(pairs) != 1:
@@ -54,6 +55,22 @@ def parse_run(stdout, stderr, *, patched, follow=False):
                       cpu_expert_gu_bytes=gu, cpu_expert_down_bytes=down)
     elif patched:
         raise ValueError("candidate is missing CPU expert accounting")
+    full = re.findall(r"^vramlift-full: admitted=(\d+) down_bytes=(\d+) fallback=(\d+)$", stderr, re.M)
+    if full:
+        if not patched or len(full) != 1:
+            raise ValueError("unexpected GPU down log")
+        admitted, down, fallback = map(int, full[0])
+        used, checked = stats["down_rows"], stats["down_checked_rows"]
+        if (admitted != stats["admitted"] or down != admitted * IQ4_DOWN
+                or not 0 < admitted <= jobs or stats["gu_raw"] != stats["gu_payload"]
+                or stats["gu_raw"] != admitted * IQ4_GU or stats["admission_reads"] != admitted * IQ4_SLOT
+                or stats["gu_avoided"] != (stats["gu_hits"] - stats["gu_checks"]) * IQ4_GU
+                or gu != jobs * IQ4_GU or result["cpu_expert_down_bytes"] != jobs * IQ4_DOWN
+                or fallback > stats["gu_hits"] or used != (stats["gu_hits"] - fallback) * 2048
+                or not 0 <= checked <= used or checked % 2048 or (follow and checked != used)
+                or stats["down_extra"] != (checked - used) * (IQ4_DOWN // 2048)):
+            raise ValueError("inconsistent GPU down counters")
+        result["gpu_down"] = dict(admitted_bytes=down, fallback_jobs=fallback, used_jobs=used // 2048)
     if follow:
         m = re.search(r"^follow\s+(\d+) of (\d+) emitted tokens differ from the argmax", stdout, re.M)
         if not m or int(m[2]) != len(tokens) or int(m[1]) > len(tokens):
@@ -61,6 +78,15 @@ def parse_run(stdout, stderr, *, patched, follow=False):
         if not patched or stats["gu_checks"] != stats["gu_hits"] or stats["gu_avoided"] != 0:
             raise ValueError("some promoted projections were not checked")
         result["match_count"] = len(tokens) - int(m[1])
+        diff = list(map(int, re.findall(r"^vramlift-diff: position=(\d+)$", stderr, re.M)))
+        if diff or full:
+            if len(diff) != int(m[1]) or diff != sorted(set(diff)) or any(i < 1 or i > len(tokens) for i in diff):
+                raise ValueError("inconsistent mismatch positions")
+        if diff or int(m[1]) == 0:
+            end = next((i for i, token in enumerate(tokens, 1) if token in (248044, 248046)), 0)
+            count = end or len(tokens)
+            result.update(first_diff=diff[0] if diff else 0, first_end=end,
+                          through_end_tokens=count, through_end_matches=count-sum(i <= count for i in diff))
     return result
 
 
@@ -138,6 +164,7 @@ def run(args, name, reference=None, *, slots=None):
         cmd += ["--pool-workers", str(args.workers)]
     if not base:
         env.update(VRAMLIFT_QWEN4_DIRECT=str(int(args.direct)),
+                   VRAMLIFT_QWEN4_GPU_DOWN=str(int(args.gpu_down)),
                    VRAMLIFT_QWEN4_MIB=str(args.mib), VRAMLIFT_QWEN4_AFTER=str(args.after),
                    VRAMLIFT_QWEN4_CHECK=str(int(reference is not None)))
     if reference is not None:
@@ -159,6 +186,8 @@ def run(args, name, reference=None, *, slots=None):
         raise ValueError("instrumented Strata is missing CPU expert accounting")
     if not base:
         mode = re.search(r"^vramlift: q4_lite .* graph=(\d+) direct=(\d+)$", stderr, re.M)
+        if ("gpu_down" in data) != args.gpu_down:
+            raise ValueError("GPU down mode does not match the requested mode")
         if not mode or mode.groups() != ("1", str(int(args.direct))):
             raise ValueError("expected the CUDA graph and the requested panel mode")
     return data
@@ -177,11 +206,15 @@ def main():
     p.add_argument("--repeatable", action="store_true", help="pin CPU misses and disable the timing-driven prefill split")
     p.add_argument("--control", action="store_true", help="repeat baseline in a fresh process after the audit")
     p.add_argument("--direct", action="store_true", help="keep literal IQ4_XS panels for comparison")
+    p.add_argument("--gpu-down", action="store_true",
+                   help="also cache Q4_K down and validate Q8_K hidden activations (IQ4_XS, implies --direct)")
     p.add_argument("--equal-iq4-budget", action="store_true",
                    help="also compare to Strata with the same expert cache bytes (IQ4_XS only)")
     p.add_argument("--timeout", type=int, default=900, help="maximum seconds per run including model load")
     p.add_argument("--t4-12g", action="store_true", help="reserve excess VRAM on an isolated 15,360 MiB T4")
     args = p.parse_args()
+    if args.gpu_down:
+        args.direct = True
     if args.slots is not None and not 1 <= args.slots <= 10240:
         p.error("primary slots must be between 1 and 10240")
     if args.timeout < 1 or (args.workers is not None and not 1 <= args.workers <= 64):
@@ -236,6 +269,7 @@ def benchmark(args, cap):
         "decode_speed_ratio": candidate["tok_s"] / baseline["tok_s"],
     }
     report["repeatable_requested"] = args.repeatable
+    report["gpu_down_requested"] = getattr(args, "gpu_down", False)
     if args.control:
         again = run(args, "baseline_repeat")
         require_matched([baseline, again], args.max_new, args.slots)

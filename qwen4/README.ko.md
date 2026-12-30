@@ -10,21 +10,22 @@
 
 ## Windows에서 UD-IQ4_XS 사용
 
-[Windows 앱](windows/README.md)에서 이미 준비된 Strata 폴더를 선택해 한국어 질문을 입력할 수 있습니다. [빠른 사용법](windows/QUICKSTART.ko.txt)에는 답변 생성, 세 번의 비교 실행, 결과 저장 위치가 나와 있습니다. 선택한 폴더의 40층 trunk, PLE 표, 전문가 프로필과 native pack을 읽습니다. Compact 전용 파일은 지원하지 않습니다.
+[Windows 앱](windows/README.md)에서 이미 준비된 Strata 폴더를 선택해 한국어 질문을 입력할 수 있습니다. [빠른 사용법](windows/QUICKSTART.ko.txt)에는 답변 생성, 단일 요청 비교, 결과 저장 위치가 나와 있습니다. 선택한 폴더의 40층 trunk, PLE 표, 전문가 프로필과 native pack을 읽습니다. Compact 전용 파일은 지원하지 않습니다.
 
 [UD-IQ4_XS 표본](samples-iq4-xs.json)은 40개 층 모두 gate·up에 IQ4_XS, down에 Q4_K를 사용합니다. [Windows MSVC 측정값](../results/qwen4-35b-a3b/host-iq4-xs-msvc.csv)에서 gate·up 저장량이 135,921,664바이트에서 134,921,291바이트로 0.74% 감소했습니다. 첫 번째 합성 입력에서 강제로 열 단위 계산을 하면 down의 논리적 읽기량이 71,958,528바이트에서 59,863,040바이트로 줄었습니다. 실제 디코딩에서는 희소성에 따라 기존 커널도 사용하므로 전체 RAM 절감률은 이 수치로 알 수 없습니다.
 
 ## 동작 원리
 
 1. Strata의 기본 GPU 캐시가 처리하는 전문가는 그대로 둡니다. 단일 토큰 처리 중 CPU가 맡은 전문가의 방문 횟수를 층과 전문가 번호별로 셉니다.
-2. 같은 전문가가 기본 세 번 선택되면 CPU 작업 스레드가 gate·up을 무손실 압축하고 검산합니다. 부동소수점 계수의 상위 바이트를 묶고, 양자화 코드의 분포에 따라 두 가지 rANS 확률표를 사용합니다. 압축하면 더 커지는 행은 원본으로 둡니다.
+2. 무손실 압축 모드에서 같은 전문가가 기본 세 번 선택되면 CPU 작업 스레드가 gate·up을 무손실 압축하고 검산합니다. 부동소수점 계수의 상위 바이트를 묶고, 양자화 코드의 분포에 따라 두 가지 rANS 확률표를 사용합니다. 압축하면 더 커지는 행은 원본으로 둡니다.
 3. 새 가중치의 전송은 토큰과 토큰 사이에 처리합니다. [CUDA 그래프](device.cu)에서 Strata가 CPU에 작업을 알리기 전에 gate·up을 계산합니다. CPU는 전문가 번호, 메모리 위치, Q8_K 입력이 같은지 확인합니다. GPU에 올라간 행은 [CUDA 커널](device.cuh)이 압축을 풀면서 연산합니다. Strata AVX2의 정수 부분합, 부호 처리, FMA 순서와 최종 덧셈 순서를 따릅니다. CPU가 SiLU와 곱셈을 적용한 뒤 Strata가 원래 방식대로 Q8_K로 양자화합니다.
-4. 양자화한 512개 입력 중 0이 아닌 값이 기본 64개 이하이면 다음 캐시 적중 시 해당 전문가의 down 가중치를 열 단위로 준비합니다. [AVX2 커널](down.cpp)이 값이 정확히 0인 열의 읽기를 건너뜁니다. 입력이 조밀하면 기존 Strata 커널을 씁니다.
+4. GPU down을 끄면 양자화한 512개 입력 중 0이 아닌 값이 기본 64개 이하이면 다음 캐시 적중 시 해당 전문가의 down 가중치를 열 단위로 준비합니다. [AVX2 커널](down.cpp)이 값이 정확히 0인 열의 읽기를 건너뜁니다. 입력이 조밀하면 기존 Strata 커널을 씁니다.
 5. 각 전문가의 최적화 경로를 처음 사용할 때 원본과 대조합니다. 오차가 있으면 해당 출력을 복구하고 최적화 경로를 끕니다. `VRAMLIFT_QWEN4_CHECK=1`을 지정하면 매번 대조합니다.
+6. UD-IQ4_XS 전용 `--gpu-down`은 gate·up의 IQ4_XS와 down의 Q4_K를 재양자화 없이 보관합니다. GPU가 SiLU와 Q8_K 양자화, down 투영까지 계산합니다. CPU가 양자화한 중간값과 GPU의 값이 다르면 해당 down은 CPU가 계산합니다. 전문가별로 처음 재사용한 down 출력과 검증 실행의 모든 재사용 출력을 CPU와 대조합니다.
 
 추가 GPU 공간은 Strata가 `--expert-cache auto` 크기를 계산하기 전에 예약합니다. 기존 전체 전문가 캐시의 저장 형식은 유지되며, 예약한 만큼 그 캐시에 담을 수 있는 전문가 수가 줄어들 수 있습니다. 반복 사용이 드문 요청은 준비 비용을 회수하지 못할 수 있습니다.
 
-Windows 비교는 모든 실행에서 기본 GPU 슬롯 수를 고정합니다. VRAMLift는 카드 한도 안에서 추가 GPU 메모리를 사용합니다. 같은 총량으로 비교하려면 이 공간도 고려해야 합니다. 예를 들어 128 MiB에는 IQ4_XS/Q4_K 전문가 전체를 78개 더 넣을 수 있습니다.
+Windows r4 앱의 첫 비교는 기본 슬롯 수를 고정합니다. VRAMLift 쪽이 보조 캐시를 추가로 사용합니다. 두 번째 비교는 보조 캐시를 전부 기본 슬롯으로 바꾼 Strata와 대조합니다. 두 기준의 CPU와 GPU 연산 배치가 달라질 수 있으므로 일치율을 각각 기록합니다.
 
 ## UD-Q4_K_M 가중치로 확인한 결과
 
@@ -56,7 +57,7 @@ Windows 비교는 모든 실행에서 기본 GPU 슬롯 수를 고정합니다. 
 
 `--repeatable`을 추가하면 Windows 앱처럼 Strata 재현 모드를 사용합니다. 입력 단계에서 CPU 분담을 끄고, 기본 GPU 캐시에 없는 전문가를 CPU가 맡습니다. `--control`을 함께 쓰면 검증이 끝난 뒤 기본 Strata를 새 프로세스에서 한 번 더 실행합니다. `baseline_sequence_equal`로 두 기준 출력의 일치 여부를 확인하세요. 마지막 대조 시간은 속도 배수에 넣지 않습니다.
 
-UD-IQ4_XS에서 `--equal-iq4-budget`을 추가하면 전문가 캐시의 총 바이트를 맞춘 두 번째 Strata 기준을 측정합니다. `--slots`와 함께 `--mib`에 13의 배수를 지정하세요. 예를 들어 `--slots 4096 --mib 416 --direct --repeatable --control --equal-iq4-budget`은 4,352개 슬롯을 가진 Strata와 추가로 대조합니다. 양쪽 전문가 캐시에 7,072 MiB씩 배정합니다. 전체 프로세스의 VRAM 사용량은 달라질 수 있습니다. 기본 슬롯을 바꾸면 CPU와 GPU의 연산 배분도 바뀌므로 두 번째 기준이 만든 토큰을 새로 재생하고 결과를 `comparison.json`의 `equal_iq4_budget`에 구분해 저장합니다. Windows r3 앱은 한 쌍 안에서 기본 슬롯 수를 고정합니다.
+UD-IQ4_XS에서 `--equal-iq4-budget`을 추가하면 전문가 캐시의 총 바이트를 맞춘 두 번째 Strata 기준을 측정합니다. `--slots`와 함께 `--mib`에 13의 배수를 지정하세요. 예를 들어 `--slots 4096 --mib 416 --direct --repeatable --control --equal-iq4-budget`은 4,352개 슬롯을 가진 Strata와 추가로 대조합니다. 양쪽 전문가 캐시에 7,072 MiB씩 배정합니다. 전체 프로세스의 VRAM 사용량은 달라질 수 있습니다. 기본 슬롯을 바꾸면 CPU와 GPU의 연산 배분도 바뀌므로 두 번째 기준이 만든 토큰을 새로 재생하고 결과를 `comparison.json`의 `equal_iq4_budget`에 구분해 저장합니다. Windows r4 앱의 기본값은 `--slots 3104 --mib 2028 --gpu-down --repeatable --equal-iq4-budget --after 3 --control --workers 5 --max-new 512 --context 2048 --prefill 128 --reserve-mib 1024`에 해당합니다. 명령행 도구는 반복 대조 시 큰 기준도 다시 실행합니다. 앱에서는 첫 번째 기준만 반복합니다.
 
 ## 조정 항목
 
@@ -65,6 +66,7 @@ UD-IQ4_XS에서 `--equal-iq4-budget`을 추가하면 전문가 캐시의 총 바
 | `VRAMLIFT_QWEN4_MIB` | 0 | 0이면 비활성화, 활성화 시 최소 2 MiB |
 | `VRAMLIFT_QWEN4_DOWN_MIB` | GPU 예산의 절반 | CPU의 열 단위 down 캐시 한도, 0이면 끔 |
 | `VRAMLIFT_QWEN4_DIRECT` | 0 | 1이면 IQ4_XS 코드를 네 행씩 재배치한 뒤 추가 압축 없이 DP4A로 계산 |
+| `VRAMLIFT_QWEN4_GPU_DOWN` | 0 | 1이면 원본 IQ4_XS 모드에서 Q4_K down도 같은 GPU 예산에 포함 |
 | `VRAMLIFT_QWEN4_AFTER` | 3 | 압축을 요청할 때까지 CPU에서 선택된 횟수 |
 | `VRAMLIFT_QWEN4_MAX_ACTIVE` | 64 | 열 단위 커널을 쓸 때 허용할 0이 아닌 입력의 최대 개수 |
 | `VRAMLIFT_QWEN4_CHECK` | 0 | 1이면 최적화한 연산을 매번 원본과 대조 |

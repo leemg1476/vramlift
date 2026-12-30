@@ -12,6 +12,10 @@
 #include <iostream>
 #include <thread>
 
+namespace strata::quant::avx2 {
+void quantize_q8_K_avx2(const float* __restrict, void* __restrict, int64_t);
+}
+
 namespace vramlift::q4 {
 namespace {
 bool inject_error = false, simulate_graph = false;
@@ -28,7 +32,44 @@ struct Host final : Device {
     };
     std::vector<PanelRef> panels;
     unsigned window = 0;
-    bool in_callback = false;
+    bool in_callback = false, full = false, bad_hidden = false, bad_output = false;
+    mutable Q8 quant[8][hidden/256]{};
+    mutable float down_values[8][width]{};
+    void enable_full() override { full = true; }
+    DownResult lookup_down(int key, size_t offset, const float* gu) const override {
+        if (!full || gu != frame[key%8] || offset+full_bytes > capacity()) return {};
+        float ff[hidden];
+        for (int i = 0; i < hidden; ++i) ff[i] = (gu[i]/(1.f+std::exp(-gu[i]))) * gu[hidden+i];
+        auto* h = quant[key%8];
+        strata::quant::avx2::quantize_q8_K_avx2(ff,h,hidden);
+        auto* dst = down_values[key%8];
+        for (int r = 0; r < width; ++r) {
+            float av[8]{}, bias[4]{};
+            for (int b = 0; b < hidden/256; ++b) {
+                const Byte* w = storage.data()+offset+direct_gu_bytes+(r*2+b)*144;
+                for (int j = 0; j < 8; ++j) {
+                    int dot = 0;
+                    for (int g = 0; g < 8; ++g)
+                        for (int k = 0; k < 4; ++k) {
+                            int i = 32*g+4*j+k;
+                            dot += code(w,Q4,i)*int(h[b].q[i])*scale(w,g);
+                        }
+                    av[j] = madd(half_value(w)*h[b].d, float(dot), av[j]);
+                    if (j < 4) bias[j] = madd(half_value(w+2)*h[b].d, float(min_pair(w,h[b],j)), bias[j]);
+                }
+            }
+            for (int d = 4; d; d /= 2) {
+                for (int j = 0; j < d; ++j) {
+                    av[j] += av[j+d];
+                    if (d < 4) bias[j] += bias[j+d];
+                }
+            }
+            dst[r] = av[0]-bias[0];
+        }
+        if (bad_hidden) h[1].q[19] ^= 1;
+        if (bad_output || bad_hidden) dst[37] = 1000000.f;
+        return {h,dst};
+    }
     mutable float frame[8][rows]{};
     explicit Host(size_t bytes) : storage(bytes) { backend = this; }
     ~Host() override { if (backend == this) backend = nullptr; }
@@ -124,7 +165,7 @@ void read_role(const std::string& dir, int layer, const char* role, Byte* p, siz
     std::ifstream f(dir+name, std::ios::binary);
     expect(bool(f.read(reinterpret_cast<char*>(p),n)), "read failed");
 }
-enum class Probe { Normal, Fault, Dense, Zero };
+enum class Probe { Normal, Fault, Dense, Zero, Full, FullCheck, BadHidden, BadDown };
 
 void check(const std::string& dir, int l, cpu::ExpertPool& pool, Cache& cache, Probe probe, bool iq4) {
     auto arithmetic = l == 19 ? cpu::NativeArithmetic::WindowInvariant : cpu::NativeArithmetic::Default;
@@ -183,6 +224,33 @@ void check(const std::string& dir, int l, cpu::ExpertPool& pool, Cache& cache, P
         pool.run_split_multi_native(fmt,jobs,count,arithmetic);
         expect(!std::memcmp(expected, actual, sizeof(actual)), "ExpertPool mismatch");
         ++visits;
+        if (backend->full) {
+            if (visits < 4) {
+                expect(!jobs[0].vl.ff && !jobs[1].vl.ff, "premature full panel use");
+                continue;
+            }
+            const auto& v = jobs[0].vl;
+            auto c = v.counters;
+            expect(c && v.gpu_down && jobs[1].vl.gpu_down, "missing down output");
+            if (probe == Probe::BadDown) {
+                expect(c->failed, "failed to reject incorrect down output");
+                return;
+            }
+            expect(!c->failed, "full panel failed");
+            if (probe == Probe::BadHidden) {
+                expect(c->gpu_down_fallback == count && c->down_extra_bytes == 0 && c->down_rows == 0,
+                       "incorrect hidden fallback accounting");
+                return;
+            }
+            const uint64_t passes = uint64_t(visits-3);
+            const uint64_t verified = probe == Probe::FullCheck ? passes : 1;
+            expect(c->gpu_down_fallback == 0 && c->down_rows == passes*width*count &&
+                   c->down_checks == verified*width*count, "full projection checks");
+            expect(c->down_extra_bytes == -int64_t((passes-verified)*count*direct_down_bytes),
+                   "full byte credit");
+            if (passes == 3) return;
+            continue;
+        }
         if (probe == Probe::Dense || probe == Probe::Zero) {
             // Two MiB fits the first peer but cannot fit both. At the default
             // admission threshold the first two visits must stay native.
@@ -234,6 +302,7 @@ int main(int argc, char** argv) try {
     using namespace vramlift::q4;
     const bool iq4 = argc == 3 && std::string(argv[2]) == "--iq4-xs";
     expect(argc == 2 || iq4, "expected sample directory [--iq4-xs]");
+    set_option("VRAMLIFT_QWEN4_GPU_DOWN","0");
     set_option("VRAMLIFT_QWEN4_ACCOUNT", "0");
     set_option("VRAMLIFT_QWEN4_MIB", "0");
     expect(!reserve(), "extension is not opt-in");
@@ -269,6 +338,20 @@ int main(int argc, char** argv) try {
             expect(bool(cache),"cannot initialize graph simulator");
             check(argv[1],19,pool,*cache,probe,iq4);
         }
+    }
+    if (iq4) {
+        set_option("VRAMLIFT_QWEN4_MIB","4");
+        set_option("VRAMLIFT_QWEN4_GPU_DOWN","1");
+        for (auto probe : {Probe::Full,Probe::FullCheck,Probe::BadHidden,Probe::BadDown}) {
+            set_option("VRAMLIFT_QWEN4_CHECK",probe == Probe::FullCheck ? "1" : "0");
+            auto cache = reserve();
+            expect(bool(cache),"cannot initialize full graph simulator");
+            backend->bad_hidden = probe == Probe::BadHidden;
+            backend->bad_output = probe == Probe::BadDown;
+            check(argv[1],19,pool,*cache,probe,true);
+        }
+        set_option("VRAMLIFT_QWEN4_GPU_DOWN","0");
+        std::cout << "PASS: full IQ4_XS/Q4_K cache, hidden mismatch fallback, bad down rejection\n";
     }
     simulate_graph = false;
     set_option("VRAMLIFT_QWEN4_DIRECT", "0");

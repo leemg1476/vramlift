@@ -20,24 +20,33 @@ FIELDS = (
     "audit_checks matches sequence_equal raw_bytes payload_bytes control_ms control_equal"
 ).split()
 PROMPTS = ("custom", "sky", "travel", "code", "coins")
+EXTRA = ("ref_slots down_rows down_checks fallback audit_down audit_fallback "
+         "ref_end test_end first_diff live_matches").split()
+R4_HEADER = DESKTOP_HEADER + " " + " ".join(EXTRA)
 
 
 def desktop_rows(lines):
-    """Read measurements.txt made by the r3 Windows app. No token IDs are needed."""
+    """Read measurements.txt made by the r3 or r4 Windows app. No token IDs are needed."""
     lines = iter(lines)
-    if next(lines, "").strip().split() != DESKTOP_HEADER.split():
+    header = next(lines, "").strip().split()
+    r4 = header == R4_HEADER.split()
+    if not r4 and header != DESKTOP_HEADER.split():
         raise ValueError("unexpected desktop columns")
     result = []
+    fields = FIELDS + EXTRA if r4 else FIELDS
+    methods = {"0": "packed", "1": "direct"}
+    if r4:
+        methods["2"] = "full"
     for n, line in enumerate(lines, 2):
         parts = line.split()
-        if len(parts) != len(FIELDS):
-            raise ValueError(f"line {n}: expected {len(FIELDS)} fields")
-        row = dict(zip(FIELDS, parts), build="r3")
+        if len(parts) != len(fields):
+            raise ValueError(f"line {n}: expected {len(fields)} fields")
+        row = dict(zip(fields, parts), build="r4" if r4 else "r3")
         case = int(row["prompt"])
-        if not 0 <= case < len(PROMPTS) or row["method"] not in {"0", "1"}:
+        if not 0 <= case < len(PROMPTS) or row["method"] not in methods:
             raise ValueError(f"line {n}: unknown prompt or method")
         row["prompt"] = PROMPTS[case]
-        row["method"] = "direct" if row["method"] == "1" else "packed"
+        row["method"] = methods[row["method"]]
         if row["control_ms"] == row["control_equal"] == "-":
             row["control_ms"] = row["control_equal"] = ""
         for name in ("sequence_equal", "control_equal"):
@@ -50,6 +59,46 @@ def desktop_rows(lines):
     if not result:
         raise ValueError("no desktop measurements")
     return result
+
+
+def validate_r4(row):
+    n = int(row["tokens"])
+    base = int(row["ref_slots"])
+    primary = int(row["primary_slots"])
+    tier = int(row["tier_mib"]) * MIB
+    if not 0 < base <= 10240 or base != primary and (base - primary)*EXPERT != tier:
+        raise ValueError("unmatched expert cache budget")
+    if base != primary and row["control_ms"]:
+        raise ValueError("a repeated small reference cannot validate the larger reference")
+    end, other, first, live = (int(row[k]) for k in ("ref_end", "test_end", "first_diff", "live_matches"))
+    count = end or n
+    total = int(row["matches"])
+    if (not all(0 <= x <= n for x in (end, other, first)) or not 0 <= live <= count
+            or not 0 <= total-live <= n-count or (first == 0) != (total == n)
+            or (first > 0 and (first > total+1 or (first <= count) != (live < count)))
+            or (row["sequence_equal"] == "yes" and end != other)):
+        raise ValueError("inconsistent first difference or end-token counters")
+    hits, audit = int(row["hits"]), int(row["audit_checks"])
+    used, checked, fallback, audited, missed = (int(row[k]) for k in EXTRA[1:6])
+    if row["method"] != "full":
+        if fallback or missed or checked < 0 or not 0 <= checked <= used or audited < 0:
+            raise ValueError("unexpected CPU down counters")
+        return
+    admitted = int(row["admitted"])
+    if (not 0 <= fallback <= hits or not 0 <= missed <= audit
+            or used != (hits - fallback)*2048 or audited != (audit - missed)*2048
+            or not 0 <= checked <= min(used, admitted*2048) or checked % 2048
+            or (used > 0 and not checked) or int(row["down_extra"]) != (checked-used)*288
+            or int(row["admission_reads"]) != admitted*EXPERT or admitted*EXPERT >= tier):
+        raise ValueError("inconsistent Q4_K down usage, checks or source reads")
+
+
+def add_end_metrics(data, rows):
+    if rows[0]["build"] == "r4":
+        n = sum(int(r["ref_end"]) or int(r["tokens"]) for r in rows)
+        matches = sum(int(r["live_matches"]) for r in rows)
+        data.update(through_end_tokens=n, through_end_matches=matches, through_end_pct=100*matches/n)
+    return data
 
 
 def measure(row):
@@ -66,9 +115,11 @@ def measure(row):
     matches = int(row["matches"])
     if not (0 < n <= 1024 and 0 <= matches <= n and 0 < jobs <= n*40*8 and 0 < candidate_jobs <= n*40*8):
         raise ValueError("invalid token or job counters")
-    if row["method"] not in {"direct", "packed"} or row["prompt"] not in PROMPTS:
+    r4 = row["build"] == "r4"
+    methods = {"direct", "packed", "full"} if r4 else {"direct", "packed"}
+    if row["method"] not in methods or row["prompt"] not in PROMPTS:
         raise ValueError("unknown method or prompt")
-    if not (0 < int(row["primary_slots"]) <= 40 * 256 and 2 <= int(row["tier_mib"]) <= 2048
+    if not (0 < int(row["primary_slots"]) <= 40 * 256 and 2 <= int(row["tier_mib"]) <= (6144 if r4 else 2048)
             and 0 < int(row["after"]) <= 100):
         raise ValueError("invalid cache settings")
     if not (0 < hits <= candidate_jobs and 0 < int(row["audit_checks"]) <= n*40*8):
@@ -79,27 +130,30 @@ def measure(row):
         raise ValueError("out-of-range admission or down counters")
     if overhead % math.gcd(GU, DOWN) or overhead < admissions * GU or ms_base <= 0 or ms_tier <= 0:
         raise ValueError("invalid admission or timing counters")
-    if row["sequence_equal"] not in {"yes", "no"} or row["build"] not in {"r2", "r3"}:
+    if row["sequence_equal"] not in {"yes", "no"} or row["build"] not in {"r2", "r3", "r4"}:
         raise ValueError("unknown sequence flag or build")
     if not (math.isfinite(ms_base) and math.isfinite(ms_tier)):
         raise ValueError("non-finite time")
-    if row["build"] == "r3":
+    if r4:
+        validate_r4(row)
+    if row["build"] in ("r3", "r4"):
         raw, stored = int(row["raw_bytes"]), int(row["payload_bytes"])
         if raw != admissions * GU or not 0 < stored < int(row["tier_mib"]) * MIB:
             raise ValueError("unexpected panel size")
-        if row["method"] == "direct" and raw != stored:
+        if row["method"] in ("direct", "full") and raw != stored:
             raise ValueError("unexpected size change in direct mode")
         if row["control_ms"]:
             if not 0 < float(row["control_ms"]) < math.inf or row["control_equal"] not in {"yes", "no"}:
                 raise ValueError("invalid baseline control")
         elif row["control_equal"]:
             raise ValueError("missing control time")
-    if row["sequence_equal"] == "yes" and jobs != candidate_jobs:
+    same_slots = row.get("ref_slots", row["primary_slots"]) == row["primary_slots"]
+    if same_slots and row["sequence_equal"] == "yes" and jobs != candidate_jobs:
         raise ValueError("different expert routing counts on an identical trace")
     native, candidate = weight_bytes(row)
     if candidate < 0:
         raise ValueError("negative weight count")
-    return metrics(n, matches, ms_base, ms_tier, native, candidate)
+    return add_end_metrics(metrics(n, matches, ms_base, ms_tier, native, candidate), [row])
 
 
 def weight_bytes(row):
@@ -133,11 +187,24 @@ def summarize(rows):
     a_ms = math.fsum(float(row["baseline_ms"]) for row in rows)
     b_ms = math.fsum(float(row["candidate_ms"]) for row in rows)
     base, test = zip(*(weight_bytes(row) for row in rows))
-    return metrics(n, matches, a_ms, b_ms, sum(base), sum(test))
+    result = add_end_metrics(metrics(n, matches, a_ms, b_ms, sum(base), sum(test)), rows)
+    result.update(timing_controls(rows, b_ms))
+    return result
+
+
+def timing_controls(reference, candidate_ms):
+    """Sensitivity to timing variance. Neither control replaces the first run."""
+    if not all(r["control_equal"] == "yes" for r in reference):
+        return {}
+    controls = [float(r["control_ms"]) for r in reference]
+    best = [min(float(r["baseline_ms"]), t) for r, t in zip(reference, controls)]
+    return dict(repeated_baseline_ratio=math.fsum(controls) / candidate_ms,
+                faster_baseline_ratio=math.fsum(best) / candidate_ms)
 
 
 def configuration(row):
-    return tuple(row[key] for key in ("build", "method", "primary_slots", "tier_mib", "after", "tokens"))
+    key = ("build", "method", "primary_slots", "tier_mib", "after", "tokens")
+    return tuple(row[k] for k in key) + (row.get("ref_slots", row["primary_slots"]),)
 
 
 def equal_budget(reference, candidate):
@@ -167,17 +234,16 @@ def equal_budget(reference, candidate):
         baseline_mib_per_token=ref_bytes/(n*MIB), candidate_mib_per_token=cand_bytes/(n*MIB),
         read_saving_pct=100*(1-cand_bytes/ref_bytes),
     )
-    if all(r["control_equal"] == "yes" for r in reference):
-        result["repeated_baseline_ratio"] = math.fsum(float(r["control_ms"]) for r in reference) / cand_ms
+    result.update(timing_controls(reference, cand_ms))
     return result
 
 
 def budget_pairs(groups):
     found = False
-    for (build, _, slots, _, _, n), baseline in groups.items():
+    for (build, _, slots, _, _, n, _), baseline in groups.items():
         if build != "r3":
             continue
-        for (version, method, primary, tier, after, length), test in groups.items():
+        for (version, method, primary, tier, after, length, _), test in groups.items():
             if version != build or n != length or (int(slots)-int(primary))*EXPERT != int(tier)*MIB:
                 continue
             result = equal_budget(baseline, test)
@@ -189,14 +255,35 @@ def budget_pairs(groups):
         raise ValueError("no matching r3 budgets and token limits")
 
 
+def check_pairs(rows):
+    """Validate adjacent fixed-slot and matched-budget comparisons from one desktop run."""
+    rows = list(rows)
+    if not rows or len(rows) % 2:
+        raise ValueError("expected both references for each r4 question")
+    shared = ("prompt tokens primary_slots tier_mib after method candidate_ms candidate_jobs "
+              "hits admitted gu_avoided admission_reads down_extra raw_bytes payload_bytes "
+              "down_rows down_checks fallback test_end").split()
+    for fixed, matched in zip(rows[::2], rows[1::2]):
+        if fixed["build"] != "r4" or matched["build"] != "r4":
+            raise ValueError("paired comparisons require the r4 desktop columns")
+        for row in (fixed, matched):
+            measure(row)
+        if (fixed["ref_slots"] != fixed["primary_slots"]
+                or matched["ref_slots"] == matched["primary_slots"]):
+            raise ValueError("expected fixed slots followed by budget-matched Strata")
+        for name in shared:
+            if fixed[name] != matched[name]:
+                raise ValueError(f"different free-running candidate: {name}")
+
+
 def display(data, compare_budget=False):
     grouped = defaultdict(list)
     for row in data:
         grouped[configuration(row)].append(row)
     if not grouped:
         raise ValueError("no measurements")
-    for (build, method, slots, tier, after, tokens), series in grouped.items():
-        print(f"{build} {method} slots={slots} tier_mib={tier} after={after} tokens={tokens}")
+    for (build, method, slots, tier, after, tokens, ref), series in grouped.items():
+        print(f"{build} {method} reference={ref} slots={slots} tier_mib={tier} after={after} tokens={tokens}")
         for row in series:
             result = measure(row)
             print(" ", row["prompt"], " ".join(f"{k}={v:.4f}" for k, v in result.items()),
@@ -209,15 +296,22 @@ def display(data, compare_budget=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("measurements", nargs="*", type=Path, help="r3 measurements.txt files")
+    parser.add_argument("measurements", nargs="*", type=Path, help="r3 or r4 measurements.txt files")
     parser.add_argument("--compare-budget", action="store_true",
                         help="also compare matching expert budgets across desktop suites")
+    parser.add_argument("--paired", action="store_true",
+                        help="check paired r4 reference rows for a shared free-running candidate")
     args = parser.parse_args()
+    if args.paired and not args.measurements:
+        parser.error("--paired expects r4 measurements.txt files")
     if args.measurements:
         data = []
         for path in args.measurements:
             with path.open(encoding="utf-8-sig", newline="") as f:
-                data.extend(desktop_rows(f))
+                records = desktop_rows(f)
+                if args.paired:
+                    check_pairs(records)
+                data.extend(records)
     else:
         with Path(__file__).with_name("rtx3060.csv").open(encoding="utf-8", newline="") as f:
             data = list(csv.DictReader(f))

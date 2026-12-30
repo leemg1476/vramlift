@@ -20,6 +20,7 @@ using Tag = unsigned long long;
 constexpr int graph_layers = 40, graph_experts = 256;
 constexpr int directory_size = graph_layers*graph_experts;
 constexpr Tag offset_mask = (Tag(1) << 40) - 1;
+constexpr Tag full_bit = Tag(1) << 57;
 constexpr Tag direct_bit = Tag(1) << 56;
 constexpr size_t directory_bytes = directory_size*sizeof(Tag);
 struct Frame {
@@ -27,6 +28,8 @@ struct Frame {
     int id[8];
     Q8 x[blocks];
     float result[8*rows];
+    Q8 quant[8*(hidden/256)];
+    float down[8*width];
 };
 struct ContextGPU {
     const Tag* directory;
@@ -36,6 +39,8 @@ struct ContextGPU {
     Frame* frame;
     const int32_t* ids;
     int layer;
+    float* gu;
+    Q8* quant;
 };
 
 __device__ __forceinline__ Tag route(ContextGPU ctx, int slot) {
@@ -160,7 +165,10 @@ __global__ void routed_rows(ContextGPU ctx) {
         #pragma unroll
         for (int d = 4; d; d /= 2)
             sum = __fadd_rn(sum,__shfl_down_sync(0xffffffffu,sum,d,8));
-        if (!lane) ctx.frame->result[slot*rows + r] = sum;
+        if (!lane) {
+            float* dest = (tag & full_bit) ? ctx.gu : ctx.frame->result;
+            dest[slot*rows + r] = sum;
+        }
         return;
     }
     Batch batch{};
@@ -171,6 +179,98 @@ __global__ void routed_rows(ContextGPU ctx) {
     if (type == IQ4) compute<IQ4>(batch);
     else if (type == Q4) compute<Q4>(batch);
     else compute<Q5>(batch);
+}
+
+// The auxiliary D2H buffer is only a result. Keep the intermediate gate/up
+// values in device memory so the next kernel never reads mapped host memory.
+__global__ void quantize_hidden(ContextGPU ctx) {
+    const int slot = int(blockIdx.x);
+    if (!(route(ctx,slot) & full_bit)) return;
+    const int t = int(threadIdx.x), b = t/32, lane = t%32;
+    const float* gu = ctx.gu + slot*rows;
+    const int at = slot*(hidden/256) + b;
+    Q8& q = ctx.quant[at];
+    Q8& mirror = ctx.frame->quant[at];
+    float v[8], maximum = 0, signed_max = 0;
+    int first = 256;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const int i = lane + 32*j, pos = b*256 + i;
+        const float g = gu[pos], u = gu[hidden+pos];
+        ctx.frame->result[slot*rows+pos] = g;
+        ctx.frame->result[slot*rows+hidden+pos] = u;
+        v[j] = __fmul_rn(__fdiv_rn(g, __fadd_rn(1.f,expf(-g))), u);
+        if (fabsf(v[j]) > maximum) {
+            maximum = fabsf(v[j]);
+            signed_max = v[j];
+            first = i;
+        }
+    }
+    #pragma unroll
+    for (int d = 16; d; d /= 2) {
+        const float other = __shfl_xor_sync(0xffffffffu, maximum, d);
+        const float val = __shfl_xor_sync(0xffffffffu, signed_max, d);
+        const int i = __shfl_xor_sync(0xffffffffu, first, d);
+        if (other > maximum || (other == maximum && i < first)) {
+            maximum = other;
+            signed_max = val;
+            first = i;
+        }
+    }
+    const float scale = first < 256 ? __fdiv_rn(-127.f,signed_max) : 0.f;
+    if (!lane) mirror.d = q.d = first < 256 ? __fdiv_rn(1.f,scale) : 0.f;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const float f = __fadd_rn(__fmul_rn(scale,v[j]),12582912.f);
+        const int value = (__float_as_int(f) & 0x007fffff) - 0x00400000;
+        const auto a = static_cast<signed char>(value < 127 ? value : 127);
+        mirror.q[j*32+lane] = q.q[j*32+lane] = a;
+        int sum = int(a);
+        #pragma unroll
+        for (int d = 8; d; d /= 2)
+            sum += __shfl_down_sync(0xffffffffu,sum,d,16);
+        if (!(lane % 16))
+            mirror.sums[j*2+lane/16] = q.sums[j*2+lane/16] = short(sum);
+    }
+}
+
+// Match Strata's Q4_K AVX2 dot product. Each lane accumulates one group
+// of four adjacent products per scale. Four lanes handle the min terms.
+__global__ void routed_down(ContextGPU ctx) {
+    const int slot = int(blockIdx.y);
+    const Tag tag = route(ctx,slot);
+    if (!(tag & full_bit)) return;
+    const int t = int(threadIdx.x), lane = t%8, start = int(blockIdx.x)*(threads/8);
+    const int r = start + t/8;
+    const Byte* panel = ctx.arena + ((tag & offset_mask)-1) + direct_gu_bytes;
+    const Q8* x = ctx.quant + slot*(hidden/256);
+    float sum = 0, bias = 0;
+    #pragma unroll
+    for (int b = 0; b < hidden/256; ++b) {
+        const Byte* w = panel + (r*(hidden/256)+b)*144;
+        const Q8& a = x[b];
+        int dot = 0;
+        #pragma unroll
+        for (int g = 0; g < 4; ++g) {
+            const UInt c = reinterpret_cast<const UInt*>(w+16)[g*8+lane];
+            const int* q = reinterpret_cast<const int*>(a.q) + g*16+lane;
+            dot += __dp4a(int(c & 0x0f0f0f0fu), q[0], 0) * scale(w,2*g);
+            dot += __dp4a(int((c>>4) & 0x0f0f0f0fu), q[8], 0) * scale(w,2*g+1);
+        }
+        sum = __fmaf_rn(__fmul_rn(half_value(w),a.d),float(dot),sum);
+        if (lane < 4)
+            bias = __fmaf_rn(__fmul_rn(half_value(w+2),a.d),float(min_pair(w,a,lane)),bias);
+    }
+    #pragma unroll
+    for (int d = 4; d; d /= 2) {
+        sum = __fadd_rn(sum,__shfl_down_sync(0xffffffffu,sum,d,8));
+        if (d < 4) bias = __fadd_rn(bias,__shfl_down_sync(0xffffffffu,bias,d,8));
+    }
+    __shared__ float result[threads/8];
+    if (!lane) result[t/8] = __fsub_rn(sum,bias);
+    __syncthreads();
+    if (t < threads/8)
+        ctx.frame->down[slot*width+start+t] = result[t];
 }
 
 struct Delivery {
@@ -185,8 +285,9 @@ thread_local CudaDevice* active = nullptr;
 
 constexpr size_t input_size = blocks*sizeof(Q8);
 constexpr size_t output_size = 8*rows*sizeof(float);
-constexpr size_t upload_size = rows*(4 + blocks*176);
-constexpr size_t reserved = (directory_bytes + input_size + output_size + 3*sizeof(Table) + 255) & ~size_t(255);
+constexpr size_t upload_size = full_bytes;
+constexpr size_t quant_size = 8*(hidden/256)*sizeof(Q8);
+constexpr size_t reserved = (directory_bytes + input_size + output_size + quant_size + 3*sizeof(Table) + 255) & ~size_t(255);
 
 struct CudaDevice final : Device {
     int device = 0;
@@ -201,9 +302,13 @@ struct CudaDevice final : Device {
     Frame *frames = nullptr, *mapped = nullptr;
     Tag *directory = nullptr, *shadow = nullptr;
     std::vector<Delivery> deliveries;
-    bool ready = false;
+    bool ready = false, full = false;
     unsigned long long windows = 0, pushes = 0;
 
+    void enable_full() override {
+        if (frames) throw std::logic_error("enable full panels before graph attachment");
+        full = true;
+    }
     bool attach() override {
         if (active) throw std::runtime_error("only one CUDA graph cache per verifier thread");
         require(cudaHostAlloc(reinterpret_cast<void**>(&frames), sizeof(Frame)*graph_layers, cudaHostAllocMapped));
@@ -216,6 +321,10 @@ struct CudaDevice final : Device {
         require(cudaFuncGetAttributes(&a,prepare_input));
         require(cudaFuncGetAttributes(&a,routed_rows));
         require(cudaFuncGetAttributes(&a,layout_iq4));
+        if (full) {
+            require(cudaFuncGetAttributes(&a,quantize_hidden));
+            require(cudaFuncGetAttributes(&a,routed_down));
+        }
         require(cudaStreamSynchronize(stream));
         active = this;
         std::fprintf(stderr,"vramlift-graph: attached, staging between token windows\n");
@@ -224,17 +333,23 @@ struct CudaDevice final : Device {
 
     void capture(int layer, const float* x, const int32_t* ids, cudaStream_t cs) {
         if (layer < 0 || layer >= graph_layers) return;
-        ContextGPU ctx{directory, arena, tables, input, mapped + layer, ids, layer};
+        ContextGPU ctx{directory, arena, tables, input, mapped + layer, ids, layer,
+                       output, reinterpret_cast<Q8*>(output+8*rows)};
         prepare_input<<<1,256,0,cs>>>(ctx,x);
         routed_rows<<<dim3(rows*8/threads,8),threads,0,cs>>>(ctx);
+        if (full) {
+            quantize_hidden<<<8,64,0,cs>>>(ctx);
+            routed_down<<<dim3(width*8/threads,8),threads,0,cs>>>(ctx);
+        }
     }
 
     void publish(int key, int type, size_t offset, std::vector<Byte>&& bytes, bool direct) override {
         if (active != this || key < 0 || key >= directory_size || offset >= usable ||
             bytes.empty() || bytes.size() > usable-offset || bytes.size() > upload_size ||
-            (direct && (type != IQ4 || offset%16 || bytes.size() != size_t(rows*blocks*136))))
+            (full && !direct) ||
+            (direct && (type != IQ4 || offset%16 || bytes.size() != (full ? full_bytes : direct_gu_bytes))))
             throw std::invalid_argument("invalid graph panel");
-        const Tag tag = Tag(offset+1) | (Tag(type)<<40) | (direct ? direct_bit : 0);
+        const Tag tag = Tag(offset+1) | (Tag(type)<<40) | (direct ? direct_bit : 0) | (full ? full_bit : 0);
         deliveries.push_back({key,offset,tag,std::move(bytes)});
     }
 
@@ -284,6 +399,18 @@ struct CudaDevice final : Device {
             return frame.result + j*rows;
         }
         return nullptr;
+    }
+
+    DownResult lookup_down(int key, size_t offset, const float* gu) const override {
+        if (!full || !ready || active != this || key < 0 || key >= directory_size) return {};
+        const auto& frame = frames[key/graph_experts];
+        for (int j = 0; j < 8; ++j) {
+            if (gu != frame.result+j*rows || frame.id[j] != key%graph_experts ||
+                frame.tag[j] != shadow[key] || !(frame.tag[j] & full_bit) ||
+                (frame.tag[j] & offset_mask) != offset+1) continue;
+            return {frame.quant+j*(hidden/256), frame.down+j*width};
+        }
+        return {};
     }
 
     void init(size_t bytes) {

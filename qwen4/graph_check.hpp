@@ -10,13 +10,15 @@
 // Match the upstream AVX2 ABI, including MSVC's decorated __restrict names.
 namespace strata::quant::avx2 {
 void quantize_q8_K_avx2(const float* __restrict, void* __restrict, int64_t);
+void dot_q4_K_q8_K_opt(int, float* __restrict, const void* __restrict, const void* __restrict);
 void dot_iq4_xs_q8_K_opt(int, float* __restrict, const void* __restrict, const void* __restrict);
 }
 
 namespace vramlift::q4 {
 // Exercise a real captured graph and the mapped frames before spending time
 // loading weights. This uses only generated matrices, never the user's model.
-inline void graph_check(bool direct) {
+inline void graph_check(bool direct, bool full = false) {
+    if (full && !direct) throw std::invalid_argument("full panel format");
     using namespace strata::quant::avx2;
     struct Resources {
         cudaStream_t stream{};
@@ -37,6 +39,7 @@ inline void graph_check(bool direct) {
         if (rc != cudaSuccess) throw std::runtime_error(cudaGetErrorString(rc));
     };
     auto device = make_device(4u<<20);
+    if (full) device->enable_full();
     if (!device->attach()) throw std::runtime_error("missing graph backend");
     Resources r;
     check(cudaStreamCreateWithFlags(&r.stream,cudaStreamNonBlocking));
@@ -58,13 +61,26 @@ inline void graph_check(bool direct) {
     std::vector<Byte> bytes;
     if (direct) bytes = weights;
     else bytes = pack<IQ4>(weights.data(),weights.data()+hidden*row_bytes,Model(IQ4)).bytes;
+    std::vector<Byte> down;
+    if (full) {
+        down.resize(direct_down_bytes);
+        for (auto& b : down) {
+            seed = seed*1664525u + 1013904223u;
+            b = Byte(seed >> 24);
+        }
+        for (size_t i = 0; i < down.size(); i += 144) {
+            down[i+1] = Byte(0x0c + (down[i+1]&3));
+            down[i+3] = Byte(0x0c + (down[i+3]&3));
+        }
+        bytes.insert(bytes.end(),down.begin(),down.end());
+    }
     check(cudaStreamBeginCapture(r.stream,cudaStreamCaptureModeThreadLocal));
     graph_layer(layer,r.x,r.ids,r.stream);
     check(cudaStreamEndCapture(r.stream,&r.graph));
     check(cudaGraphInstantiate(&r.exec,r.graph,0));
     alignas(64) float values[width];
     alignas(64) Q8 q[blocks]{};
-    int tested = 0;
+    int tested = 0, down_tested = 0;
     for (int t = 0; t < 6; ++t) {
         int32_t ids[] = {3,4,8,11,12,15,22,25};
         if (t != 4) ids[(t*3+2)%8] = expert;
@@ -96,7 +112,20 @@ inline void graph_check(bool direct) {
             }
             ++tested;
         }
+        if (full) {
+            const auto y = device->lookup_down(key,offset,actual);
+            if (!y.values || !y.quant || device->lookup_down(key,offset+16,actual).values)
+                throw std::runtime_error("invalid graph down mapping");
+            for (int i = 0; i < width; ++i) {
+                float ref = 0;
+                dot_q4_K_q8_K_opt(hidden,&ref,down.data()+i*288,y.quant);
+                if (std::memcmp(&ref,y.values+i,sizeof(float)))
+                    throw std::runtime_error("Q4_K CUDA down self-test failed");
+                ++down_tested;
+            }
+        }
     }
+    if (full) std::fprintf(stderr,"vramlift-test: GPU down vs AVX2 PASS rows=%d\n",down_tested);
     std::fprintf(stderr,"vramlift-test: GPU vs AVX2 PASS rows=%d misses=2 direct=%d\n",tested,int(direct));
 }
 } // namespace vramlift::q4

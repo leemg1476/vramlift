@@ -119,6 +119,7 @@ class Tier final : public Cache {
     uint64_t candidates = 0;
     int threshold, max_active;
     bool verify, synchronous, graph = false, direct = false, full = false;
+    bool gpu_down = false;
     Counters counters;
     std::array<Entry, layers*experts> entries{};
     float ff[limit][hidden]{};
@@ -176,7 +177,7 @@ class Tier final : public Cache {
         entry.pending = false;
         used += alloc;
         raw += rows*blocks*stride(p.type);
-        payload += n;
+        payload += gpu_down ? n - direct_down_bytes : n;
         ++admitted;
     }
 
@@ -196,7 +197,9 @@ class Tier final : public Cache {
             return;
         // Stop accepting entries once even a short IQ4_XS panel is unlikely
         // to fit. Leave a small tail unused instead of packing every cold miss.
-        if (gpu->capacity()-used < 1100*1000) {
+        if (gpu_down && (f.gu_type != IQ4 || f.d_type != Q4))
+            throw std::invalid_argument("GPU down requires IQ4_XS/Q4_K");
+        if (gpu->capacity()-used < (gpu_down ? full_bytes : 1100*1000)) {
             full = true;
             return;
         }
@@ -205,9 +208,11 @@ class Tier final : public Cache {
         p.id = key;
         p.type = f.gu_type;
         p.direct = direct && f.gu_type == IQ4;
-        p.source.resize(gu*2);
+        p.source.resize(gu*2 + (gpu_down ? direct_down_bytes : 0));
         std::memcpy(p.source.data(), blob, gu);
         std::memcpy(p.source.data()+gu, role(blob, f.up_off), gu);
+        if (gpu_down)
+            std::memcpy(p.source.data()+2*gu, role(blob,f.down_off), direct_down_bytes);
         entry.pending = true;
         submit(std::move(p));
     }
@@ -307,12 +312,17 @@ class Tier final : public Cache {
             } else {
                 avoided += 2*hidden*f.gu_row;
             }
-            admit_down(l*experts + job.vl.id, f, job.blob);
+            if (gpu_down) {
+                const auto down = gpu->lookup_down(l*experts+job.vl.id,entry.offset,g);
+                if (!down.quant || !down.values) throw std::runtime_error("missing down result");
+                job.vl.gpu_hidden = down.quant;
+                job.vl.gpu_down = down.values;
+            } else admit_down(l*experts + job.vl.id, f, job.blob);
             job.vl.ff = ff[i];
             job.vl.down = entry.down.get();
             job.vl.max_active = max_active;
             job.vl.counters = &counters;
-            if (!entry.down && !entry.down_pending && room_for_down(f))
+            if (!gpu_down && !entry.down && !entry.down_pending && room_for_down(f))
                 job.vl.request_down = &entry.needs_down;
             job.vl.down_checked = &entry.down_checked;
             job.vl.check = verify || !entry.down_checked.load();
@@ -328,7 +338,14 @@ public:
           max_active(setting("VRAMLIFT_QWEN4_MAX_ACTIVE", 64, 0, hidden)),
           verify(setting("VRAMLIFT_QWEN4_CHECK", 0, 0, 1)),
           synchronous(setting("VRAMLIFT_QWEN4_SYNC", 0, 0, 1)) {
+        gpu_down = setting("VRAMLIFT_QWEN4_GPU_DOWN",0,0,1);
+        if (gpu_down) {
+            if (!setting("VRAMLIFT_QWEN4_DIRECT",0,0,1))
+                throw std::invalid_argument("GPU down requires direct IQ4_XS panels");
+            gpu->enable_full();
+        }
         graph = gpu->attach();
+        if (gpu_down && !graph) throw std::runtime_error("GPU down requires a captured graph");
         direct = graph && setting("VRAMLIFT_QWEN4_DIRECT",0,0,1);
         if (!synchronous) worker = std::thread(&Tier::loop, this);
         std::fprintf(stderr, "vramlift: q4_lite gpu_mib=%d down_mib=%zu after=%d check=%d sync=%d graph=%d direct=%d\n",
@@ -353,6 +370,10 @@ public:
             wake.notify_one();
             worker.join();
         }
+        if (gpu_down) std::fprintf(stderr,
+            "vramlift-full: admitted=%llu down_bytes=%llu fallback=%llu\n",
+            (unsigned long long)admitted, (unsigned long long)(admitted*direct_down_bytes),
+            (unsigned long long)counters.gpu_down_fallback.load());
         std::fprintf(stderr,
             "vramlift: candidates=%llu admitted=%llu gu_raw=%llu gu_payload=%llu arena_used=%zu "
             "down_alloc=%zu admission_reads=%llu gu_hits=%llu gu_checks=%llu gu_avoided=%llu "

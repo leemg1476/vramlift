@@ -16,9 +16,9 @@ namespace VRAMLift {
         readonly NumericUpDown length = new NumericUpDown(), workers = new NumericUpDown(),
             reserve = new NumericUpDown(), tier = new NumericUpDown(), after = new NumericUpDown();
         readonly NumericUpDown primary = new NumericUpDown();
-        readonly CheckBox direct = new CheckBox(), control = new CheckBox(), suite = new CheckBox();
+        readonly CheckBox budget = new CheckBox(), control = new CheckBox(), suite = new CheckBox();
         readonly string[] prompts;
-        readonly ComboBox samples = new ComboBox();
+        readonly ComboBox samples = new ComboBox(), layout = new ComboBox(), placement = new ComboBox();
         Model model;
         CancellationTokenSource cancellation;
         bool busy;
@@ -63,12 +63,12 @@ namespace VRAMLift {
             Place(box, 22, y, 910, h);
         }
         Desktop() {
-            Text = "VRAMLift  ·  Qwen4-35B-A3B   /   CUDA graph r3   /   재현 모드";
+            Text = "VRAMLift  ·  Qwen4-35B-A3B   /   CUDA graph r4   /   재현 모드";
             Font = new Font("Malgun Gothic", 10.25f);
             BackColor = Color.FromArgb(244, 248, 250);
             ForeColor = Ink;
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(954, 703);
+            ClientSize = new Size(954, 758);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -88,7 +88,10 @@ namespace VRAMLift {
             Place(control, 250, 81, 203, 29, "Strata 반복 대조");
             control.Checked = true;
             control.CheckedChanged += delegate { compare.Text = Caption(); };
-            Place(direct, 456, 81, 240, 29, "IQ4_XS 원본 캐시 (압축 끔)");
+            Place(layout, 456, 81, 234, 29);
+            layout.DropDownStyle = ComboBoxStyle.DropDownList;
+            layout.Items.AddRange(new object[] { "무손실 압축 · gate/up", "원본 · gate/up", "원본 · gate/up/down" });
+            layout.SelectedIndex = 2;
             Place(samples, 702, 79, 230, 29);
             samples.DropDownStyle = ComboBoxStyle.DropDownList;
             samples.Items.AddRange(new object[] { "기본 · 하늘과 빛", "일반 · 여행 계획", "코드 · 비동기 처리", "추론 · 동전 문제" });
@@ -103,22 +106,47 @@ namespace VRAMLift {
             };
             samples.SelectedIndexChanged += delegate { if (samples.SelectedIndex >= 0) question.Text = prompts[samples.SelectedIndex]; };
             samples.SelectedIndex = 0;
-            Number(length, "출력 토큰", 22, 1, 1024, 32, 128);
+            Number(length, "출력 토큰", 22, 1, 1024, 32, 512);
             Number(workers, "CPU 작업자", 148, 1, 64, 1, 5);
             Number(reserve, "여유 MiB", 274, 512, 4096, 128, 1024);
-            Number(tier, "추가 GPU MiB", 400, 2, 2048, 64, 128);
+            Number(tier, "추가 GPU MiB", 400, 2, 6144, 13, 2028);
             Number(after, "등록 기준 횟수", 526, 1, 100, 1, 3);
-            Number(primary, "기본 GPU 슬롯", 652, 128, 4352, 128, 4096);
+            Number(primary, "기본 GPU 슬롯", 652, 128, 4352, 8, 3104);
             ButtonAt(stop, "중지", 780, 212, 152, Color.FromArgb(120, 68, 58));
             ButtonAt(compare, "Strata와 비교    ·    4회 실행", 22, 267, 446, Teal);
             ButtonAt(ask, "VRAMLift로 답변 생성", 480, 267, 452, Ink);
             Place(status, 22, 315, 910, 30);
             status.AutoEllipsis = true;
-            Box(metrics, 348, 142, true);
+            Box(metrics, 348, 168, true);
             metrics.Font = new Font(Font.FontFamily, 9.5f);
-            Place(report, 22, 498, 910, 28, "생성 결과     ·     가중치 지표는 CPU가 담당한 전문가의 논리적 읽기량입니다.");
-            Box(answer, 528, 138, true);
-            LabelAt("실행별 토큰 ID와 로그는 앱 폴더 아래 runs에 저장됩니다. 기존 모델 파일은 읽기 전용입니다.", 22, 671, 910);
+            Place(report, 22, 524, 910, 28, "생성 결과     ·     가중치 지표는 CPU가 담당한 전문가의 논리적 읽기량입니다.");
+            Box(answer, 554, 138, true);
+            Place(budget, 22, 694, 438, 28, "같은 가중치 용량의 Strata도 비교 (+2회)");
+            LabelAt("캐시 배정", 462, 695, 93);
+            Place(placement, 557, 693, 375, 29);
+            placement.DropDownStyle = ComboBoxStyle.DropDownList;
+            // Exact 7,072 MiB expert arena splits. Manual edits remain available.
+            int[] choices = { 4096, 3584, 3104, 2304, 1536, 1024, 640 };
+            placement.Items.Add("직접 입력");
+            foreach (int slots in choices)
+                placement.Items.Add(String.Format("{0:N0} 슬롯  +  {1:N0} MiB", slots, (4352-slots)*13/8));
+            bool selecting = false;
+            placement.SelectedIndexChanged += delegate {
+                if (placement.SelectedIndex < 1) return;
+                int slots = choices[placement.SelectedIndex-1];
+                selecting = true;
+                primary.Value = slots;
+                tier.Value = (4352-slots)*13/8;
+                selecting = false;
+            };
+            EventHandler edited = delegate { if (!selecting) placement.SelectedIndex = 0; };
+            primary.ValueChanged += edited;
+            tier.ValueChanged += edited;
+            placement.SelectedIndex = 3;
+            budget.Checked = true;
+            budget.CheckedChanged += delegate { compare.Text = Caption(); };
+            compare.Text = Caption();
+            LabelAt("실행별 토큰 ID와 로그는 앱 폴더 아래 runs에 저장됩니다. 기존 모델 파일은 읽기 전용입니다.", 22, 725, 910);
             pick.Click += delegate {
                 using (var dialog = new FolderBrowserDialog { Description = "models와 packs가 들어 있는 Strata 폴더", ShowNewFolderButton = false }) {
                     if (dialog.ShowDialog(this) == DialogResult.OK) LoadModel(dialog.SelectedPath);
@@ -134,12 +162,13 @@ namespace VRAMLift {
             Shown += delegate { LoadModel(Path.Combine(Path.GetPathRoot(Environment.SystemDirectory), "AI", "Strata")); };
         }
         string Caption() {
-            return suite.Checked ? "기본 질문 4개 비교    ·    총 " + (control.Checked ? 16 : 12) + "회 실행"
-                                 : "Strata와 비교    ·    " + (control.Checked ? 4 : 3) + "회 실행";
+            int count = (control.Checked ? 4 : 3) + (budget.Checked ? 2 : 0);
+            return suite.Checked ? "기본 질문 4개 비교    ·    총 " + (4*count) + "회 실행"
+                                 : "Strata와 비교    ·    " + count + "회 실행";
         }
         void SetBusy(bool value) {
             busy = value;
-            suite.Enabled = control.Enabled = direct.Enabled = pick.Enabled = !value;
+            suite.Enabled = control.Enabled = layout.Enabled = placement.Enabled = budget.Enabled = pick.Enabled = !value;
             samples.Enabled = !value && !suite.Checked;
             compare.Enabled = !value && model != null;
             ask.Enabled = compare.Enabled && !suite.Checked;
@@ -178,16 +207,18 @@ namespace VRAMLift {
             string series = null, table = Result.Columns + "\r\n";
             Engine job = null;
             try {
+                int format = layout.SelectedIndex;
+                if (benchmark && budget.Checked) Result.BudgetSlots((int)primary.Value, (int)tier.Value);
                 for (int i = 0; i < list.Length; ++i) {
                     cancellation.Token.ThrowIfCancellationRequested();
                     metrics.Clear(); answer.Clear();
                     string part = (i+1) + "/" + list.Length + "    ";
                     status.Text = part + "입력 준비 중";
                     Add(String.Format("{0}재현 모드     {1}    출력 {2}    캐시 {3} MiB    등록 기준 {4}회",
-                        part, direct.Checked ? "IQ4_XS 원본" : "무손실 압축", length.Value, tier.Value, after.Value));
+                        part, layout.Text, length.Value, tier.Value, after.Value));
                     job = null;
                     job = new Engine(model, list[i], (int)length.Value, (int)workers.Value,
-                                     (int)reserve.Value, (int)tier.Value, (int)after.Value, (int)primary.Value, direct.Checked ? 1 : 0,
+                                     (int)reserve.Value, (int)tier.Value, (int)after.Value, (int)primary.Value, format,
                                      line => BeginInvoke(new Action(() => status.Text = part + line)), cancellation.Token);
                     if (benchmark) {
                         if (series == null) series = Path.Combine(job.DirectoryName, "measurements.txt");
@@ -204,9 +235,18 @@ namespace VRAMLift {
                             again = await Task.Run(() => job.Run(0, null, true));
                             Add(Result.Control(baseline, again));
                         }
-                        table += Result.Row(Array.IndexOf(prompts,list[i])+1, (int)tier.Value, (int)after.Value, direct.Checked,
+                        table += Result.Row(Array.IndexOf(prompts,list[i])+1, (int)tier.Value, (int)after.Value, format,
                                             baseline, candidate, audit, again) + "\r\n";
                         File.WriteAllText(series, table);
+                        if (budget.Checked) {
+                            var larger = await Task.Run(() => job.Run(0, null, false, true));
+                            ShowRun("Strata 동일 용량", larger);
+                            var followed = await Task.Run(() => job.Run(2, larger.Ids, false, true));
+                            Add(Result.Compare(larger, candidate, followed, (int)tier.Value));
+                            table += Result.Row(Array.IndexOf(prompts,list[i])+1, (int)tier.Value, (int)after.Value,
+                                                format, larger, candidate, followed, null) + "\r\n";
+                            File.WriteAllText(series, table);
+                        }
                     } else {
                         var run = await Task.Run(() => job.Run(3));
                         ShowRun("VRAMLift", run);
