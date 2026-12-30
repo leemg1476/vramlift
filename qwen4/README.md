@@ -8,7 +8,7 @@ This experimental port targets the [Qwen4-35B-A3B](https://huggingface.co/Qwen/Q
 
 For each format, host tests passed on 122 experts across all 40 trunk layers. The CUDA kernels compiled for SM 7.5 and SM 8.6. The [RTX 3060 experiments](../results/qwen4-35b-a3b/RTX3060.md) cover UD-IQ4_XS text generation, next-token comparisons and logical CPU expert reads. Full-model DRAM traffic and UD-Q4_K_M hardware performance remain unmeasured. The T4 numbers in the project overview apply to Muse-Glimmer.
 
-[RTX 3060, r4](../results/qwen4-35b-a3b/RTX3060-r4.md) compared four 512-token requests without speculative decoding. With the same expert-cache budget, throughput changed by +12.73%, logical CPU expert reads fell 49.39%, and same-prefix agreement was 95.46%. With 2,028 MiB added to an unchanged primary cache, agreement was 100.00%. These results do not establish 50% lower whole-model RAM traffic.
+[RTX 3060, r5b](../results/qwen4-35b-a3b/RTX3060-r5b.md) shared 4,352 primary slots while keeping the original expert assignment. Across four 512-token requests without speculative decoding, **2,048/2,048** next-token choices matched. Pooled decoding went from **42.40 to 47.45 tokens/s (+11.91%)**. Logical host reads for routed experts fell **62.98%**, including reloads and staging. Speed improved on three of four prompts. Whole-model DRAM traffic remains unmeasured. [Earlier r4 comparison](../results/qwen4-35b-a3b/RTX3060-r4.md).
 
 ## Windows and UD-IQ4_XS
 

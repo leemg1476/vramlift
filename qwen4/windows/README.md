@@ -6,6 +6,8 @@ The desktop client runs a single Qwen4-35B-A3B text request on an existing Strat
 
 ## Sharing the primary slots (r5b, experimental)
 
+See the [r5b RTX 3060 measurements and transfer accounting](../../results/qwen4-35b-a3b/RTX3060-r5b.md).
+
 Select **기본 슬롯 공유 · 실험** to keep the same primary residency mask, profile and
 native compute assignment in both arms. The limit (2,912 MiB by default)
 caps reuse of the 4,352 primary slots. It does not reserve another expert arena. The CUDA cache allocation for the directory,

@@ -11,9 +11,9 @@
 | [Muse-Glimmer 1.5 30B](docs/benchmark.md) | Strata Glimmer | Full 28-prompt comparison on a 12 GiB capped T4 |
 | [Qwen4-35B-A3B](qwen4/README.md) | Strata `q4_lite`, UD-Q4_K_M + UD-IQ4_XS | Per format, 40 layers, 122 experts, 1,499,136 bit-exact CPU outputs. [RTX 3060 test with UD-IQ4_XS](results/qwen4-35b-a3b/RTX3060.md) |
 
-The [Qwen4 port](qwen4/) uses a separate routed-expert cache and preserves the model's original quantized values. Sampled gate/up storage fell **2.36%** for UD-Q4_K_M and **0.74%** for UD-IQ4_XS. [Windows desktop client](qwen4/windows/). [Open the Qwen4 CUDA check in Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb).
+The [Qwen4 port](qwen4/) can share primary expert slots or use a separate cache. It preserves the model's original quantized values. Sampled gate/up storage fell **2.36%** for UD-Q4_K_M and **0.74%** for UD-IQ4_XS. [Windows desktop client](qwen4/windows/). [Open the Qwen4 CUDA check in Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb).
 
-[RTX 3060, r4](results/qwen4-35b-a3b/RTX3060-r4.md) compared four 512-token requests without speculative decoding. With the same expert-cache budget, throughput changed by +12.73%, logical CPU expert reads fell 49.39%, and same-prefix agreement was 95.46%. With 2,028 MiB added to an unchanged primary cache, agreement was 100.00%. These results do not establish 50% lower whole-model RAM traffic.
+[RTX 3060, r5b](results/qwen4-35b-a3b/RTX3060-r5b.md) shared 4,352 primary slots while keeping the original expert assignment. Across four 512-token requests without speculative decoding, **2,048/2,048** next-token choices matched. Pooled decoding went from **42.40 to 47.45 tokens/s (+11.91%)**. Logical host reads for routed experts fell **62.98%**, including reloads and staging. Speed improved on three of four prompts. Whole-model DRAM traffic remains unmeasured. [Earlier r4 comparison](results/qwen4-35b-a3b/RTX3060-r4.md).
 
 ## Muse-Glimmer 1.5 30B
 

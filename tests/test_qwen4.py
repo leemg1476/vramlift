@@ -360,6 +360,34 @@ class Qwen4Comparison(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v["measure"](dict(row, **{name: value}))
 
+    def test_r5b_published_measurements(self):
+        folder = ROOT / "results" / "qwen4-35b-a3b"
+        v = runpy.run_path(str(folder / "verify.py"))
+        with (folder / "rtx3060-r5b.txt").open(encoding="ascii") as source:
+            rows = v["desktop_rows"](source)
+        pooled = v["check_shared_suite"](rows)
+        self.assertEqual(pooled["same_prefix_pct"], 100)
+        self.assertEqual(pooled["through_end_matches"], 1963)
+        self.assertEqual(sum(int(r["tokens"]) for r in rows), 2048)
+        self.assertEqual(sum(int(r["spills"]) for r in rows), 37756)
+        self.assertEqual(sum(int(r["fallback"]) for r in rows), 28)
+        self.assertEqual(round(pooled["read_saving_pct"], 2), 62.98)
+        self.assertEqual(round((pooled["speed_ratio"]-1)*100, 2), 11.91)
+        self.assertEqual(round((pooled["faster_baseline_ratio"]-1)*100, 2), 9.70)
+        for row in rows:
+            self.assertEqual(row["control_equal"], "yes")
+            self.assertEqual(row["sequence_equal"], "yes")
+            self.assertEqual(row["ref_slots"], "4352")
+            self.assertEqual(row["primary_slots"], row["ref_slots"])
+            # Reconstruct from misses and actual CPU rechecks, independently
+            # of the net down delta used in weight_bytes.
+            miss = int(row["candidate_jobs"]) - int(row["hits"])
+            gu = int(row["hits"]) - int(row["gu_avoided"]) // v["GU"]
+            down = int(row["fallback"]) + int(row["down_checks"]) // 2048
+            copies = int(row["admitted"]) + 2*int(row["installed"]) + int(row["spills"])
+            expected = (miss+copies)*v["EXPERT"] + gu*v["GU"] + down*v["DOWN"]
+            self.assertEqual(v["weight_bytes"](row)[1], expected)
+
     def test_r4_published_measurements(self):
         folder = ROOT / "results" / "qwen4-35b-a3b"
         v = runpy.run_path(str(folder / "verify.py"))

@@ -9,9 +9,9 @@
 | [Muse-Glimmer 1.5 30B](docs/benchmark.md) | Strata Glimmer | T4의 VRAM을 12 GiB로 제한한 28개 질문 비교 |
 | [Qwen4-35B-A3B](qwen4/README.ko.md) | Strata `q4_lite`, UD-Q4_K_M + UD-IQ4_XS | 형식별 40개 층, 전문가 122개, CPU에서 출력 1,499,136개 비트 일치. [RTX 3060의 UD-IQ4_XS 실측](results/qwen4-35b-a3b/RTX3060.md) |
 
-Qwen4는 라우터가 선택한 전문가에 별도 캐시를 사용합니다. 원본 값을 보존하면서 표본의 gate·up 저장량을 UD-Q4_K_M에서 **2.36%**, UD-IQ4_XS에서 **0.74%** 줄였습니다. [Windows용 앱과 사용법](qwen4/windows/) [Qwen4 CUDA 검증 노트북](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb)
+Qwen4는 기본 전문가 슬롯을 공유하거나 별도 캐시를 사용할 수 있습니다. 원본 값을 보존하면서 표본의 gate·up 저장량을 UD-Q4_K_M에서 **2.36%**, UD-IQ4_XS에서 **0.74%** 줄였습니다. [Windows용 앱과 사용법](qwen4/windows/) [Qwen4 CUDA 검증 노트북](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb)
 
-[RTX 3060 r4 실험](results/qwen4-35b-a3b/RTX3060-r4.md)에서 SD 없이 512토큰씩 네 문항을 비교했습니다. 같은 전문가 캐시 예산에서 속도 변화는 +12.73%, CPU 담당 전문가의 원본 가중치 읽기 절감률은 49.39%, 다음 토큰 일치율은 95.46%였습니다. 기본 슬롯을 유지하고 2,028 MiB를 추가하면 일치율은 100.00%였습니다. 전체 모델 RAM 읽기 50% 절감은 확인되지 않았습니다.
+[RTX 3060 r5b 실험](results/qwen4-35b-a3b/RTX3060-r5b.md)에서는 양쪽의 기본 GPU 슬롯 4,352개와 CPU·GPU 담당 전문가를 같게 유지했습니다. SD 없이 네 문항에서 다음 토큰 선택이 **2,048/2,048개** 일치했습니다. 디코딩은 **42.40 → 47.45토큰/초(+11.91%)**, 원본 재전송과 전송 버퍼를 포함한 전문가 가중치의 논리적 호스트 읽기 절감률은 **62.98%**였습니다. 네 문항 중 3개에서 속도가 올랐습니다. 전체 모델의 물리적 DRAM 읽기량은 측정하지 않았습니다. [이전 r4 비교](results/qwen4-35b-a3b/RTX3060-r4.md)
 
 ## Muse-Glimmer 1.5 30B
 
