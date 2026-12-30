@@ -39,7 +39,7 @@ namespace VRAMLift {
             Directory.CreateDirectory(DirectoryName);
             File.WriteAllText(Path.Combine(DirectoryName, "settings.txt"),
                 String.Format(CultureInfo.InvariantCulture,
-                "IQ4_XS/Q4_K, T1, greedy, context=2048, prefill=128, kv=fp16\r\n" +
+                "IQ4_XS/Q4_K, T1, greedy, context=2048, prefill=128, kv=fp16, repeatable=1, pcie_frac=0, prefill_cpu_share=0, adapt_overlap=0, spec_fixed=1\r\n" +
                 "prompt={0} max_new={1} workers={2} reserve_mib={3} tier_mib={4} after={5} primary={6} direct={7}\r\n",
                 prompt.Length, length, workers, reserve, tier, threshold, primary, direct));
         }
@@ -56,9 +56,11 @@ namespace VRAMLift {
             return String.Join("\r\n", parts.Skip(Math.Max(0, parts.Length - lines)).Select(x =>
                 x.Length <= 240 ? x : x.Substring(0, 236) + " ..."));
         }
-        internal Result Run(int mode, int[] reference = null) {
+        internal Result Run(int mode, int[] reference = null, bool replay = false) {
+            if (replay && mode != 0) throw new ArgumentException("The control must use Strata.");
+            string name = replay ? "baseline_repeat" : Names[mode];
             cancellation.ThrowIfCancellationRequested();
-            string dir = Path.Combine(DirectoryName, Names[mode]);
+            string dir = Path.Combine(DirectoryName, name);
             Directory.CreateDirectory(dir);
             File.WriteAllText(Path.Combine(dir, "prompt.ids"), String.Join(",", prompt), Encoding.ASCII);
             if (reference != null) File.WriteAllText(Path.Combine(dir, "reference.ids"), String.Join(",", reference), Encoding.ASCII);
@@ -104,19 +106,19 @@ namespace VRAMLift {
                     if (idle > (err.Contains("captured the 1-token window") ? 90 : 300)) {
                         try { process.Kill(); } catch (InvalidOperationException) { }
                         process.WaitForExit();
-                        throw new TimeoutException(Names[mode] + " 진행 중단 · " + Tail(err, 5));
+                        throw new TimeoutException(name + " 진행 중단 · " + Tail(err, 5));
                     }
                     if (line.Length == 0) line = "모델과 CUDA 런타임을 준비하고 있습니다.";
-                    progress(Names[mode] + "  ·  " + (int)watch.Elapsed.TotalSeconds + "초  ·  " + line);
+                    progress(name + "  ·  " + (int)watch.Elapsed.TotalSeconds + "초  ·  " + line);
                 }
                 rc = process.ExitCode;
             }
             cancellation.ThrowIfCancellationRequested();
             string stdout = Read(dir, "stdout.log"), stderr = Read(dir, "stderr.log");
             string detail = Read(dir, "error.log") + "\r\n" + Tail(stderr, 6);
-            if (rc != 0) throw new InvalidOperationException(Names[mode] + " 종료 코드 0x" + rc.ToString("X8") + detail);
+            if (rc != 0) throw new InvalidOperationException(name + " 종료 코드 0x" + rc.ToString("X8") + detail);
             try {
-                Result parsed = Result.Parse(stdout, stderr, mode, length);
+                Result parsed = Result.Parse(stdout, stderr, mode, length, direct);
                 if (primary > 0 && parsed.Slots != primary)
                     throw new InvalidDataException("고정한 GPU 전문가 수와 실제 사용한 수가 다릅니다.");
                 return parsed;

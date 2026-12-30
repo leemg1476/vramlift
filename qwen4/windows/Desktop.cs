@@ -16,7 +16,8 @@ namespace VRAMLift {
         readonly NumericUpDown length = new NumericUpDown(), workers = new NumericUpDown(),
             reserve = new NumericUpDown(), tier = new NumericUpDown(), after = new NumericUpDown();
         readonly NumericUpDown primary = new NumericUpDown();
-        readonly CheckBox direct = new CheckBox();
+        readonly CheckBox direct = new CheckBox(), control = new CheckBox(), suite = new CheckBox();
+        readonly string[] prompts;
         readonly ComboBox samples = new ComboBox();
         Model model;
         CancellationTokenSource cancellation;
@@ -62,7 +63,7 @@ namespace VRAMLift {
             Place(box, 22, y, 910, h);
         }
         Desktop() {
-            Text = "VRAMLift  ·  Qwen4-35B-A3B   /   CUDA graph r2";
+            Text = "VRAMLift  ·  Qwen4-35B-A3B   /   CUDA graph r3   /   재현 모드";
             Font = new Font("Malgun Gothic", 10.25f);
             BackColor = Color.FromArgb(244, 248, 250);
             ForeColor = Ink;
@@ -71,12 +72,22 @@ namespace VRAMLift {
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
-            Place(new Label(), 20, 13, 785, 36, "VRAMLift    /    Qwen4-35B-A3B").Font = new Font(Font.FontFamily, 17, FontStyle.Bold);
+            Place(new Label(), 20, 13, 506, 36, "VRAMLift    /    Qwen4-35B-A3B").Font = new Font(Font.FontFamily, 17, FontStyle.Bold);
+            Place(suite, 535, 20, 238, 29, "기본 질문 4개 순차 비교");
+            suite.CheckedChanged += delegate {
+                question.ReadOnly = suite.Checked;
+                samples.Enabled = !suite.Checked;
+                ask.Enabled = !suite.Checked && model != null;
+                compare.Text = Caption();
+            };
             ButtonAt(pick, "Strata 폴더", 780, 15, 152, Ink);
             Place(modelInfo, 22, 56, 910, 30);
             modelInfo.AutoEllipsis = true;
             modelInfo.ForeColor = Teal;
-            LabelAt("질문     ·     단일 요청     /     Greedy     /     SD 끔", 22, 85, 405);
+            LabelAt("단일 요청   /   Greedy   /   SD 끔", 22, 85, 222);
+            Place(control, 250, 81, 203, 29, "Strata 반복 대조");
+            control.Checked = true;
+            control.CheckedChanged += delegate { compare.Text = Caption(); };
             Place(direct, 456, 81, 240, 29, "IQ4_XS 원본 캐시 (압축 끔)");
             Place(samples, 702, 79, 230, 29);
             samples.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -84,7 +95,7 @@ namespace VRAMLift {
             Box(question, 113, 72, false);
             question.MaxLength = 4096;
             question.Text = "하늘은 왜 파란색인지 초등학생이 이해할 수 있도록 세 가지 이유를 들어 설명해 주세요.";
-            string[] prompts = {
+            prompts = new string[] {
                 question.Text,
                 "부모님과 함께 가는 제주도 2박 3일 여행 일정을 아침과 오후로 나눠서 작성해 주세요. 비가 올 경우의 대안도 넣어 주세요.",
                 "Explain how async and await work in Python. Show a small example with concurrent tasks and describe what happens if one of them raises an exception.",
@@ -99,12 +110,12 @@ namespace VRAMLift {
             Number(after, "등록 기준 횟수", 526, 1, 100, 1, 3);
             Number(primary, "기본 GPU 슬롯", 652, 128, 4352, 128, 4096);
             ButtonAt(stop, "중지", 780, 212, 152, Color.FromArgb(120, 68, 58));
-            ButtonAt(compare, "Strata와 비교    ·    3회 실행", 22, 267, 446, Teal);
+            ButtonAt(compare, "Strata와 비교    ·    4회 실행", 22, 267, 446, Teal);
             ButtonAt(ask, "VRAMLift로 답변 생성", 480, 267, 452, Ink);
             Place(status, 22, 315, 910, 30);
             status.AutoEllipsis = true;
             Box(metrics, 348, 142, true);
-            metrics.Font = new Font(Font.FontFamily, 10);
+            metrics.Font = new Font(Font.FontFamily, 9.5f);
             Place(report, 22, 498, 910, 28, "생성 결과     ·     가중치 지표는 CPU가 담당한 전문가의 논리적 읽기량입니다.");
             Box(answer, 528, 138, true);
             LabelAt("실행별 토큰 ID와 로그는 앱 폴더 아래 runs에 저장됩니다. 기존 모델 파일은 읽기 전용입니다.", 22, 671, 910);
@@ -122,12 +133,18 @@ namespace VRAMLift {
             SetBusy(false);
             Shown += delegate { LoadModel(Path.Combine(Path.GetPathRoot(Environment.SystemDirectory), "AI", "Strata")); };
         }
+        string Caption() {
+            return suite.Checked ? "기본 질문 4개 비교    ·    총 " + (control.Checked ? 16 : 12) + "회 실행"
+                                 : "Strata와 비교    ·    " + (control.Checked ? 4 : 3) + "회 실행";
+        }
         void SetBusy(bool value) {
             busy = value;
-            samples.Enabled = direct.Enabled = pick.Enabled = !value;
-            ask.Enabled = compare.Enabled = !value && model != null;
+            suite.Enabled = control.Enabled = direct.Enabled = pick.Enabled = !value;
+            samples.Enabled = !value && !suite.Checked;
+            compare.Enabled = !value && model != null;
+            ask.Enabled = compare.Enabled && !suite.Checked;
             stop.Enabled = value && cancellation != null;
-            question.ReadOnly = value;
+            question.ReadOnly = value || suite.Checked;
             foreach (var n in new[] { length, workers, reserve, tier, after, primary }) n.Enabled = !value;
         }
         async void LoadModel(string root) {
@@ -139,7 +156,7 @@ namespace VRAMLift {
             try {
                 model = await Task.Run(() => Model.Open(root));
                 modelInfo.Text = "준비 완료    ·    40층    /    IQ4_XS + Q4_K    /    " + model.Trunk;
-                status.Text = "모델 검사 완료    ·    비교 시 기준 실행, 최적화 실행, 동일 입력 검증을 순서대로 수행합니다.";
+                status.Text = "재현 모드    ·    기준 실행과 비교 실행 후 기준 토큰을 따라 다음 토큰 예측을 검증합니다.";
                 metrics.Text = "Expert pack     " + Path.GetFileName(model.Pack) +
                                "\r\nPLE                  " + Path.GetFileName(model.Ple) +
                                "\r\n프로필              " + Path.GetFileName(model.Profile);
@@ -157,30 +174,53 @@ namespace VRAMLift {
             if (busy || model == null) return;
             cancellation = new CancellationTokenSource();
             SetBusy(true);
-            metrics.Clear(); answer.Clear();
-            status.Text = "입력 준비 중";
+            string[] list = suite.Checked && benchmark ? prompts : new[] { question.Text };
+            string series = null, table = Result.Columns + "\r\n";
             Engine job = null;
             try {
-                job = new Engine(model, question.Text, (int)length.Value, (int)workers.Value,
-                                 (int)reserve.Value, (int)tier.Value, (int)after.Value, (int)primary.Value, direct.Checked ? 1 : 0,
-                                 line => BeginInvoke(new Action(() => status.Text = line)), cancellation.Token);
-                if (benchmark) {
-                    var baseline = await Task.Run(() => job.Run(0));
-                    ShowRun("Strata 기본", baseline);
-                    answer.Text = model.Codec.Decode(baseline.Ids).Replace("\r\n", "\n").Replace("\n", "\r\n");
-                    var candidate = await Task.Run(() => job.Run(1));
-                    ShowRun("VRAMLift", candidate);
-                    answer.Text = model.Codec.Decode(candidate.Ids).Replace("\r\n", "\n").Replace("\n", "\r\n");
-                    var audit = await Task.Run(() => job.Run(2, baseline.Ids));
-                    Add(Result.Compare(baseline, candidate, audit));
-                } else {
-                    var run = await Task.Run(() => job.Run(3));
-                    ShowRun("VRAMLift", run);
-                    if (!run.Enabled) Add("이 응답에서는 추가 GPU 캐시에 적중한 전문가가 없습니다.");
-                    answer.Text = model.Codec.Decode(run.Ids).Replace("\r\n", "\n").Replace("\n", "\r\n");
+                for (int i = 0; i < list.Length; ++i) {
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    metrics.Clear(); answer.Clear();
+                    string part = (i+1) + "/" + list.Length + "    ";
+                    status.Text = part + "입력 준비 중";
+                    Add(String.Format("{0}재현 모드     {1}    출력 {2}    캐시 {3} MiB    등록 기준 {4}회",
+                        part, direct.Checked ? "IQ4_XS 원본" : "무손실 압축", length.Value, tier.Value, after.Value));
+                    job = null;
+                    job = new Engine(model, list[i], (int)length.Value, (int)workers.Value,
+                                     (int)reserve.Value, (int)tier.Value, (int)after.Value, (int)primary.Value, direct.Checked ? 1 : 0,
+                                     line => BeginInvoke(new Action(() => status.Text = part + line)), cancellation.Token);
+                    if (benchmark) {
+                        if (series == null) series = Path.Combine(job.DirectoryName, "measurements.txt");
+                        var baseline = await Task.Run(() => job.Run(0));
+                        ShowRun("Strata 기본", baseline);
+                        answer.Text = model.Codec.Decode(baseline.Ids).Replace("\r\n", "\n").Replace("\n", "\r\n");
+                        var candidate = await Task.Run(() => job.Run(1));
+                        ShowRun("VRAMLift", candidate);
+                        answer.Text = model.Codec.Decode(candidate.Ids).Replace("\r\n", "\n").Replace("\n", "\r\n");
+                        var audit = await Task.Run(() => job.Run(2, baseline.Ids));
+                        Add(Result.Compare(baseline, candidate, audit));
+                        Result again = null;
+                        if (control.Checked) {
+                            again = await Task.Run(() => job.Run(0, null, true));
+                            Add(Result.Control(baseline, again));
+                        }
+                        table += Result.Row(Array.IndexOf(prompts,list[i])+1, (int)tier.Value, (int)after.Value, direct.Checked,
+                                            baseline, candidate, audit, again) + "\r\n";
+                        File.WriteAllText(series, table);
+                    } else {
+                        var run = await Task.Run(() => job.Run(3));
+                        ShowRun("VRAMLift", run);
+                        if (!run.Enabled) Add("이 응답에서는 추가 GPU 캐시에 적중한 전문가가 없습니다.");
+                        answer.Text = model.Codec.Decode(run.Ids).Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    }
+                    File.WriteAllText(Path.Combine(job.DirectoryName, "summary.txt"), metrics.Text);
+                    status.Text = "완료    ·    " + (series ?? job.DirectoryName);
                 }
-                File.WriteAllText(Path.Combine(job.DirectoryName, "summary.txt"), metrics.Text);
-                status.Text = "완료    ·    " + job.DirectoryName;
+                if (list.Length > 1) {
+                    answer.Text = table;
+                    answer.Select(0,0);
+                    answer.ScrollToCaret();
+                }
             } catch (OperationCanceledException) { status.Text = "실행을 중지했습니다."; }
             catch (Exception ex) {
                 status.Text = "실행 오류    ·    " + (job == null ? "" : job.DirectoryName);

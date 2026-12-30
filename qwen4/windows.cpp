@@ -71,6 +71,12 @@ extern "C" __declspec(dllexport) int __cdecl vl_generate(
         std::fprintf(stderr,"vramlift-config: primary=%d tier_mib=%d mode=%d direct=%d workers=%d\n",
                      primary,tier_mib,mode,direct,workers);
         if (mode != 0) vramlift::q4::graph_check(direct != 0);
+        // Pin the arithmetic placement in *both* arms. A timing-driven
+        // split can give different greedy outputs even with the tier off.
+        setting("STRATA_REPEATABLE", 1);
+        setting("STRATA_PREFILL_CPU_SHARE", 0);
+        setting("STRATA_ADAPT_OVERLAP", 0);
+        setting("STRATA_SPEC_FIXED", 1);
         setting("STRATA_Q4_OPT", 1);
         setting("VRAMLIFT_QWEN4_DIRECT", direct);
         setting("VRAMLIFT_QWEN4_ACCOUNT", 1);
@@ -86,7 +92,7 @@ extern "C" __declspec(dllexport) int __cdecl vl_generate(
             "--max-context", "2048", "--kv", "fp16", "--greedy",
             "--tokens-file", "prompt.ids", "--max-new", std::to_string(tokens),
             "--spec", "2", "--suffix-draft", "0", "--lookup-chain", "0",
-            "--lookup-max-t", "0", "--spec-min-p", "0.1", "--adapt-every", "0"
+            "--lookup-max-t", "0", "--spec-min-p", "0.1", "--adapt-every", "0", "--pcie-frac", "0"
         };
         if (mode == 2) args.insert(args.end(), {"--spec-follow", "reference.ids"});
         if (mode == 3) args.emplace_back("--stop-eos");

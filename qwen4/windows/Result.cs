@@ -12,6 +12,7 @@ namespace VRAMLift {
         public double Milliseconds;
         public long Jobs, Bytes, Hits, Checks, Mismatches, Admitted, CheckedRows, Slots, Avoided, Copies, DownExtra;
         public bool Enabled;
+        public long Raw, Payload;
         public double Speed { get { return 1000.0 * Ids.Length / Milliseconds; } }
         public double MiB { get { return (double)Bytes / Ids.Length / 1048576.0; } }
         static Match Require(string text, string pattern, string name) {
@@ -20,9 +21,10 @@ namespace VRAMLift {
             return m;
         }
         static long Number(Match m, int n) { return Int64.Parse(m.Groups[n].Value, CultureInfo.InvariantCulture); }
-        internal static Result Parse(string stdout, string stderr, int mode, int count) {
+        internal static Result Parse(string stdout, string stderr, int mode, int count, int direct = 0) {
             stdout = stdout.Replace("\r", "");
             stderr = stderr.Replace("\r", "");
+            Require(stderr, @"^strata: repeatable mode ON \(STRATA_REPEATABLE=1\)", "Strata 재현 모드");
             var r = new Result();
             var ids = Require(stdout, @"^output\s*:\s*([0-9 \t]+)$", "output");
             r.Ids = Regex.Matches(ids.Groups[1].Value, @"\d+").Cast<Match>().Select(x => Int32.Parse(x.Value)).ToArray();
@@ -49,12 +51,16 @@ namespace VRAMLift {
             var stats = Regex.Matches(stderr, @"^vramlift: candidates=\d+.*$", RegexOptions.Multiline);
             if (stats.Count != (mode == 0 ? 0 : 1)) throw new InvalidDataException("VRAMLift 활성화 상태가 예상과 다릅니다.");
             if (mode != 0) {
-                Require(stderr, @"^vramlift-test: GPU vs AVX2 PASS rows=4096 misses=2 direct=[01]$", "GPU 준비 검사");
-                Require(stderr, @"^vramlift: q4_lite .* graph=1 direct=[01]$", "CUDA graph");
+                Require(stderr, @"^vramlift-test: GPU vs AVX2 PASS rows=4096 misses=2 direct=" + direct + "$", "GPU 준비 검사");
+                Require(stderr, @"^vramlift: q4_lite .* graph=1 direct=" + direct + "$", "CUDA graph");
                 var counters = new Dictionary<string, long>();
                 foreach (Match m in Regex.Matches(stats[0].Value, @"(\w+)=(-?\d+)"))
                     counters.Add(m.Groups[1].Value, Number(m, 2));
                 r.Hits = counters["gu_hits"];
+                r.Raw = counters["gu_raw"];
+                r.Payload = counters["gu_payload"];
+                if (r.Raw < 0 || r.Payload < 0 || (direct == 1 && r.Payload != r.Raw))
+                    throw new InvalidDataException("IQ4_XS 캐시 크기 불일치");
                 r.Checks = counters["gu_checks"];
                 r.Admitted = counters["admitted"];
                 r.CheckedRows = counters["down_checked_rows"];
@@ -77,6 +83,26 @@ namespace VRAMLift {
                     throw new InvalidDataException("동일 입력 검증이 불완전합니다.");
             }
             return r;
+        }
+        internal const string Columns = "case tokens slots tier after direct base_ms test_ms base_jobs test_jobs hits admitted avoided copied down checks matches seq raw payload repeat_ms repeat_seq";
+        internal static string Row(int id, int tier, int after, bool direct, Result a, Result b, Result audit, Result repeat) {
+            var ci = CultureInfo.InvariantCulture;
+            return String.Join(" ", new object[] {
+                id, a.Ids.Length, a.Slots, tier, after, direct ? 1 : 0, a.Milliseconds.ToString("F1",ci),
+                b.Milliseconds.ToString("F1",ci), a.Jobs, b.Jobs, b.Hits, b.Admitted, b.Avoided, b.Copies,
+                b.DownExtra, audit.Checks, a.Ids.Length - audit.Mismatches, a.Ids.SequenceEqual(b.Ids) ? 1 : 0,
+                b.Raw, b.Payload, repeat == null ? "-" : repeat.Milliseconds.ToString("F1",ci),
+                repeat == null ? "-" : (a.Ids.SequenceEqual(repeat.Ids) && a.Jobs == repeat.Jobs ? "1" : "0")
+            });
+        }
+        internal static string Control(Result a, Result again) {
+            if (a.Slots != again.Slots || a.Ids.Length != again.Ids.Length || again.Enabled || a.Enabled)
+                throw new InvalidDataException("기준 반복 실험 설정이 다릅니다.");
+            int first = 0;
+            while (first < a.Ids.Length && a.Ids[first] == again.Ids[first]) ++first;
+            return String.Format(CultureInfo.InvariantCulture,
+                "Strata 반복    연속 일치 {0}/{1}    CPU 건수 {2}    {3:F2} tok/s  ({4:F1} ms)",
+                first, a.Ids.Length, a.Jobs == again.Jobs ? "같음" : "다름", again.Speed, again.Milliseconds);
         }
         internal static string Compare(Result a, Result b, Result audit) {
             if (!audit.Ids.SequenceEqual(a.Ids) || a.Ids.Length != b.Ids.Length)

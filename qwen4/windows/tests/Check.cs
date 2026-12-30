@@ -8,9 +8,9 @@ namespace VRAMLift {
     static class Check {
         const string Output = "output  : 7 3 9\r\nwindow sizes   T1:3 T2:0 (min draft probability 0.10)\r\n" +
                               "decode                   3 tokens in 150.0 ms  ->  20.00 tok/s\r\n";
-        const string Account = "strata generate: expert cache 4096 slots, 6.50 GiB of VRAM; policy is\r\nvramlift-account: jobs=8 gu=1000 down=700\r\n";
+        const string Account = "strata: repeatable mode ON (STRATA_REPEATABLE=1): CPU\r\nstrata generate: expert cache 4096 slots, 6.50 GiB of VRAM; policy is\r\nvramlift-account: jobs=8 gu=1000 down=700\r\n";
         const string Tier = "vramlift-test: GPU vs AVX2 PASS rows=4096 misses=2 direct=0\r\n" +
-                            "vramlift: q4_lite gpu_mib=128 graph=1 direct=0\r\nvramlift: candidates=8 admitted=2 admission_reads=200 gu_hits=3 gu_checks=1 " +
+                            "vramlift: q4_lite gpu_mib=128 graph=1 direct=0\r\nvramlift: candidates=8 admitted=2 gu_raw=200 gu_payload=180 admission_reads=200 gu_hits=3 gu_checks=1 " +
                             "gu_avoided=500 down_checked_rows=0 down_extra=-20 failed=0\r\n";
         static void Require(bool ok) { if (!ok) throw new Exception("check failed"); }
         static void Reject(Action f) {
@@ -26,6 +26,14 @@ namespace VRAMLift {
             Result c = Result.Parse(forced, checkedAll, 2, 3);
             Require(a.Bytes == 1700 && b.Bytes == 1380 && b.Speed == 20 && c.Mismatches == 1);
             Require(Result.Compare(a, b, c).Contains("2/3"));
+            Require(Result.Control(a, a).Contains("3/3"));
+            string row = Result.Row(1,128,3,false,a,b,c,a);
+            Require(row.Split(' ').Length == Result.Columns.Split(' ').Length && row.EndsWith("200 180 150.0 1"));
+            Result changed = Result.Parse(Output.Replace("7 3 9", "7 8 9"), Account, 0, 3);
+            Require(Result.Control(a, changed).Contains("1/3"));
+            Reject(() => Result.Control(a, b));
+            Reject(() => Result.Parse(Output, Account.Replace("mode ON", "mode OFF"), 0, 3));
+            Reject(() => Result.Parse(Output, Account + Tier, 1, 3, 1));
             Reject(() => Result.Parse(Output, Account + Tier, 0, 3));
             Reject(() => Result.Parse(Output, Account, 1, 3));
             Reject(() => Result.Parse(Output, Account + Tier.Replace("failed=0", "failed=1"), 1, 3));

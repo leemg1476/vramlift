@@ -86,34 +86,64 @@ __global__ void prepare_input(ContextGPU ctx, const float* x) {
     }
 }
 
-// Optional literal IQ4_XS panels. Each four-byte group contains four low
-// and four high nibbles for two different AVX2 lanes. PRMT selects signed
-// grid values, then DP4A reproduces each four-product integer subtotal.
-__device__ __forceinline__ int iq_bytes(UInt word, int lane) {
-    const UInt v = (word >> (lane < 4 ? 0 : 4)) & 0x0f0f0f0fu;
-    const UInt selector = (v & 15u) | ((v >> 4) & 240u) | ((v >> 8) & 3840u) | ((v >> 12) & 61440u);
+// Tile four consecutive rows (32 IQ4_XS blocks) in place once, on
+// admission. One warp will later fetch four rows at the same block index.
+// Each lane gets one aligned uint4 of eight 16-bit PRMT selectors. The
+// original 8-byte block headers follow the codes, in the same tile order.
+// No extra VRAM, PCIe read or quantization step is needed.
+constexpr int tile_rows = 4, tile_blocks = tile_rows*blocks;
+static_assert(rows % tile_rows == 0 && tile_blocks == 32);
+__global__ void layout_iq4(Byte* panel) {
+    __shared__ UInt src[tile_blocks*34];
+    Byte* tile = panel + int(blockIdx.x)*tile_blocks*136;
+    const int t = int(threadIdx.x);
+    for (int i = t; i < tile_blocks*34; i += 256)
+        src[i] = reinterpret_cast<const UInt*>(tile)[i];
+    __syncthreads();
+    const int index = t/8, lane = t%8;
+    const UInt* w = src + ((index%tile_rows)*blocks + index/tile_rows)*34;
+    UInt v[4] = {};
+    #pragma unroll
+    for (int g = 0; g < 8; ++g) {
+        const UInt a = (w[2 + 4*g + lane%4] >> (lane < 4 ? 0 : 4)) & 0x0f0f0f0fu;
+        const UInt s = (a & 15u) | ((a >> 4) & 240u) | ((a >> 8) & 3840u) | ((a >> 12) & 61440u);
+        v[g/2] |= s << (16*(g%2));
+    }
+    reinterpret_cast<uint4*>(tile)[t] = make_uint4(v[0],v[1],v[2],v[3]);
+    if (!lane) reinterpret_cast<uint2*>(tile + tile_blocks*128)[index] = make_uint2(w[0],w[1]);
+}
+
+__device__ __forceinline__ int iq_bytes(UInt selector) {
     const UInt lo = __byte_perm(0xbfad9881u, 0xf6eaddcfu, selector & 0x7777u);
     const UInt hi = __byte_perm(0x26190d01u, 0x71594535u, selector & 0x7777u);
     return int(__byte_perm(lo, hi, 0x3210u | ((selector & 0x8888u) >> 1)));
 }
 
 __device__ __forceinline__ float direct_iq4(const Byte* panel, int r, int lane, const Q8* x) {
+    const Byte* tile = panel + (r/tile_rows)*tile_blocks*136;
     float total = 0;
     #pragma unroll 1
     for (int b = 0; b < blocks; ++b) {
-        const Byte* w = panel + (r*blocks + b)*136;
+        const int index = b*tile_rows + r%tile_rows;
+        const uint2 h = reinterpret_cast<const uint2*>(tile + tile_blocks*128)[index];
+        const uint4 packed = reinterpret_cast<const uint4*>(tile)[8*index+lane];
+        const UInt codes[] = {packed.x, packed.y, packed.z, packed.w};
         int sum = 0;
         #pragma unroll
         for (int g = 0; g < 8; ++g) {
-            const UInt codes = u32(w + 8 + 16*g + 4*(lane%4));
-            int v = iq_bytes(codes, lane);
-            const int q = int(u32(reinterpret_cast<const Byte*>(x[b].q) + 32*g + 4*lane));
-            // Match PSIGNB at -128 even for a degenerate input.
-            const UInt mask = __vcmpeq4(UInt(q),0x80808080u) & __vcmplts4(UInt(v),0);
-            v = int((UInt(v) & ~mask) | (__vsub4(0,UInt(v)) & mask));
-            sum += __dp4a(v,q,0)*iq_scale(w,g);
+            const UInt s = codes[g/2] >> (16*(g%2));
+            int v = iq_bytes(s);
+            const int q = reinterpret_cast<const int*>(x[b].q)[8*g+lane];
+            // PSIGNB leaves -128 unchanged. The usual Q8_K range is [-127,127].
+            const UInt neg128 = __vcmpeq4(UInt(q),0x80808080u);
+            if (neg128) {
+                const UInt mask = neg128 & __vcmplts4(UInt(v),0);
+                v = int((UInt(v) & ~mask) | (__vsub4(0,UInt(v)) & mask));
+            }
+            const int scale = int(((h.y >> (4*g)) & 15u) | (((h.x >> (16+2*g)) & 3u) << 4)) - 32;
+            sum += __dp4a(v,q,0)*scale;
         }
-        total = __fmaf_rn(__fmul_rn(half_value(w),x[b].d),float(sum),total);
+        total = __fmaf_rn(__fmul_rn(half_bits(h.x & 65535u),x[b].d),float(sum),total);
     }
     return total;
 }
@@ -185,6 +215,7 @@ struct CudaDevice final : Device {
         cudaFuncAttributes a{};
         require(cudaFuncGetAttributes(&a,prepare_input));
         require(cudaFuncGetAttributes(&a,routed_rows));
+        require(cudaFuncGetAttributes(&a,layout_iq4));
         require(cudaStreamSynchronize(stream));
         active = this;
         std::fprintf(stderr,"vramlift-graph: attached, staging between token windows\n");
@@ -201,7 +232,7 @@ struct CudaDevice final : Device {
     void publish(int key, int type, size_t offset, std::vector<Byte>&& bytes, bool direct) override {
         if (active != this || key < 0 || key >= directory_size || offset >= usable ||
             bytes.empty() || bytes.size() > usable-offset || bytes.size() > upload_size ||
-            (direct && (type != IQ4 || bytes.size() != size_t(rows*blocks*136))))
+            (direct && (type != IQ4 || offset%16 || bytes.size() != size_t(rows*blocks*136))))
             throw std::invalid_argument("invalid graph panel");
         const Tag tag = Tag(offset+1) | (Tag(type)<<40) | (direct ? direct_bit : 0);
         deliveries.push_back({key,offset,tag,std::move(bytes)});
@@ -217,6 +248,10 @@ struct CudaDevice final : Device {
             // The graph never sees a key until the last byte is resident.
             for (const auto& p : deliveries) {
                 upload(p.offset,p.bytes.data(),p.bytes.size());
+                if (p.tag & direct_bit) {
+                    layout_iq4<<<rows/tile_rows,256,0,stream>>>(arena + p.offset);
+                    require(cudaGetLastError());
+                }
                 shadow[p.key] = p.tag;
             }
             require(cudaMemcpyAsync(directory,shadow,directory_bytes,cudaMemcpyHostToDevice,stream));
