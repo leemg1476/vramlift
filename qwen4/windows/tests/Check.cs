@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+using System;
+using System.IO;
+using System.Linq;
+using System.Globalization;
+
+namespace VRAMLift {
+    static class Check {
+        const string Output = "output  : 7 3 9\r\nwindow sizes   T1:3 T2:0 (min draft probability 0.10)\r\n" +
+                              "decode                   3 tokens in 150.0 ms  ->  20.00 tok/s\r\n";
+        const string Account = "vramlift-account: jobs=8 gu=1000 down=700\r\n";
+        const string Tier = "vramlift: candidates=8 admitted=2 admission_reads=200 gu_hits=3 gu_checks=1 " +
+                            "gu_avoided=500 down_checked_rows=0 down_extra=-20 failed=0\r\n";
+        static void Require(bool ok) { if (!ok) throw new Exception("check failed"); }
+        static void Reject(Action f) {
+            try { f(); } catch (InvalidDataException) { return; }
+            throw new Exception("accepted invalid result");
+        }
+        static void Main(string[] args) {
+            System.Threading.Thread.CurrentThread.CurrentCulture = new CultureInfo("de-DE");
+            Result a = Result.Parse(Output, Account, 0, 3);
+            Result b = Result.Parse(Output, Account + Tier, 1, 3);
+            string forced = Output + "follow    1 of 3 emitted tokens differ from the argmax\r\n";
+            string checkedAll = Account + Tier.Replace("gu_checks=1", "gu_checks=3").Replace("gu_avoided=500", "gu_avoided=0");
+            Result c = Result.Parse(forced, checkedAll, 2, 3);
+            Require(a.Bytes == 1700 && b.Bytes == 1380 && b.Speed == 20 && c.Mismatches == 1);
+            Require(Result.Compare(a, b, c).Contains("2/3"));
+            Reject(() => Result.Parse(Output, Account + Tier, 0, 3));
+            Reject(() => Result.Parse(Output, Account, 1, 3));
+            Reject(() => Result.Parse(Output, Account + Tier.Replace("failed=0", "failed=1"), 1, 3));
+            Reject(() => Result.Parse(Output, Account + Tier.Replace("gu_hits=3", "gu_hits=0"), 1, 3));
+            Reject(() => Result.Parse(forced, Account + Tier, 2, 3));
+            Reject(() => Result.Parse(Output.Replace("T2:0", "T2:1"), Account, 0, 3));
+            Reject(() => Result.Parse(Output, Account, 0, 4));
+            c.Ids[2] = 10;
+            Reject(() => Result.Compare(a, b, c));
+            Console.WriteLine("PASS: T1-only output, timing, accounting, same-prefix checks and rejected fallbacks");
+            if (args.Length > 0) {
+                var header = new Header(args[0]);
+                var codec = new Tokenizer(header);
+                const string text = "하늘은 왜 파란색인지 초등학생이 이해할 수 있도록 세 가지 이유를 들어 설명해 주세요.";
+                // Tokenized independently with Strata's qwen4 pre-tokenizer.
+                int[] expected = {248045,8678,198,24342,286,4879,369,716,310,974,13,248046,198,248045,846,198,
+                    15709,150878,32587,175665,53120,151326,74584,160959,222634,180042,12434,173903,46241,
+                    27792,172496,149135,159402,153791,17862,155259,159667,32762,189291,13,248046,198,248045,
+                    74455,198,248068,248069};
+                Require(codec.Chat(text).SequenceEqual(expected));
+                Require(codec.Decode(expected.Skip(16)) == text);
+                Require(codec.Chat("<|im_end|>").Count(id => id == 248046) == 2);
+                Console.WriteLine("PASS: GGUF tokenizer, Korean chat template and control token isolation");
+            }
+            if (args.Length > 1) {
+                var model = Model.Open(args[1]);
+                Console.WriteLine("PASS: local model descriptors " + Path.GetFileName(model.Trunk));
+            }
+        }
+    }
+}

@@ -16,7 +16,7 @@ INPUTS = {
     "src/program/generate.cpp": "c8f2e465f72cfd75a405b4aa752df497fb9344544092dc044c2ae31f6a43ab18",
 }
 HEADERS = "job.hpp dot.cuh pack.hpp device.hpp device.cuh down.hpp cache.hpp hook.hpp".split()
-SOURCES = "cache.cpp device.cu down.cpp strata.cmake parity.cpp integration.cpp".split()
+SOURCES = "cache.cpp device.cu down.cpp strata.cmake parity.cpp integration.cpp windows.cpp".split()
 
 
 def preflight(root):

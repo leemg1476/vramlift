@@ -25,7 +25,13 @@ install = module("install")
 
 class Qwen4Panels(unittest.TestCase):
     def test_shard_identity_and_coverage(self):
-        manifest = samples.MANIFEST
+        self.check_manifest(samples.MANIFEST, 241270784)
+        self.check_manifest(samples.IQ4_XS, 207880192)
+        self.assertIn("UD-IQ4_XS", samples.IQ4_XS["shard"])
+        self.assertEqual({(x["gate"]["format"], x["up"]["format"], x["down"]["format"])
+                          for x in samples.IQ4_XS["layers"]}, {("IQ4_XS", "IQ4_XS", "Q4_K")})
+
+    def check_manifest(self, manifest, expected):
         self.assertEqual(manifest["repository"], "unsloth/Qwen4-35B-A3B-GGUF")
         self.assertEqual(manifest["revision"], "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda")
         self.assertEqual([x["layer"] for x in manifest["layers"]], list(range(40)))
@@ -41,7 +47,7 @@ class Qwen4Panels(unittest.TestCase):
                 intervals.append((panel["offset"], panel["offset"] + panel["bytes"]))
         intervals.sort()
         self.assertTrue(all(a[1] <= b[0] for a, b in zip(intervals, intervals[1:])))
-        self.assertEqual(sum(b-a for a, b in intervals), 241270784)
+        self.assertEqual(sum(b-a for a, b in intervals), expected)
 
     def test_local_range_and_corruption(self):
         with tempfile.TemporaryDirectory() as d:
@@ -55,11 +61,21 @@ class Qwen4Panels(unittest.TestCase):
                 samples.extract(root, info, "up")
 
     def test_real_panel_totals(self):
-        path = ROOT / "results" / "qwen4-35b-a3b" / "host.csv"
+        self.check_totals(samples.MANIFEST, "host.csv", {
+            "gu_bytes": 149422080, "packed_bytes": 145898177,
+            "literal_rows": 916, "short_headers": 122680,
+            "trial0_zero_columns": 13811, "trial0_column_bytes": 74906112, "down_bytes": 91848704})
+        self.check_totals(samples.IQ4_XS, "host-iq4-xs-msvc.csv", {
+            "gu_bytes": 135921664, "packed_bytes": 134921291,
+            "literal_rows": 7945, "short_headers": 116695,
+            "trial0_zero_columns": 13764, "trial0_column_bytes": 59863040, "down_bytes": 71958528})
+
+    def check_totals(self, manifest, name, counts):
+        path = ROOT / "results" / "qwen4-35b-a3b" / name
         with path.open(encoding="ascii", newline="") as f:
             data = list(csv.DictReader(f))
         self.assertEqual(len(data), 40)
-        for row, src in zip(data, samples.MANIFEST["layers"]):
+        for row, src in zip(data, manifest["layers"]):
             self.assertEqual(int(row["layer"]), src["layer"])
             self.assertEqual(row["gate_up"], src["gate"]["format"])
             self.assertEqual(row["gate_up"], src["up"]["format"])
@@ -70,11 +86,7 @@ class Qwen4Panels(unittest.TestCase):
             self.assertEqual(int(row["gu_equal"]), 4 * src["experts"] * 1024)
             self.assertEqual(int(row["down_equal"]), 4 * src["experts"] * 2048)
             self.assertLess(int(row["packed_bytes"]), int(row["gu_bytes"]))
-        for key, count in {"gu_bytes": 149422080, "packed_bytes": 145898177,
-                           "gu_equal": 499712, "down_equal": 999424,
-                           "literal_rows": 916, "short_headers": 122680,
-                           "trial0_zero_columns": 13811, "trial0_column_bytes": 74906112,
-                           "down_bytes": 91848704}.items():
+        for key, count in dict(counts, gu_equal=499712, down_equal=999424).items():
             self.assertEqual(sum(int(r[key]) for r in data), count)
 
     def test_installation_anchors(self):

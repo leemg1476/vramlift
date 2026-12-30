@@ -9,12 +9,13 @@
 #include <iostream>
 #include <string>
 
+// MSVC includes __restrict in the decorated names of the upstream AVX2 functions.
 namespace strata::quant::avx2 {
-void quantize_q8_K_avx2(const float*, void*, int64_t);
-void dot_iq4_xs_q8_K_opt(int, float*, const void*, const void*);
-void dot_q4_K_q8_K_opt(int, float*, const void*, const void*);
-void dot_q5_K_q8_K_opt(int, float*, const void*, const void*);
-void dot_q6_K_q8_K_opt(int, float*, const void*, const void*);
+void quantize_q8_K_avx2(const float* __restrict, void* __restrict, int64_t);
+void dot_iq4_xs_q8_K_opt(int, float* __restrict, const void* __restrict, const void* __restrict);
+void dot_q4_K_q8_K_opt(int, float* __restrict, const void* __restrict, const void* __restrict);
+void dot_q5_K_q8_K_opt(int, float* __restrict, const void* __restrict, const void* __restrict);
+void dot_q6_K_q8_K_opt(int, float* __restrict, const void* __restrict, const void* __restrict);
 } // namespace strata::quant::avx2
 
 namespace {
@@ -111,9 +112,8 @@ void round_trip(const Panel& panel, const Byte* g, const Byte* u, const Model& m
 }
 
 template<int Type>
-Metrics layer(const std::string& dir, int l, int count, Device* gpu) {
+Metrics layer(const std::string& dir, int l, int count, int down_type, Device* gpu) {
     const Model model(Type);
-    const int down_type = l < 32 ? Q5 : Q6;
     const int gu_stride = stride(Type)*blocks;
     const int d_stride = stride(down_type)*2;
     const size_t gu_size = gu_stride*hidden, d_size = d_stride*width;
@@ -122,7 +122,8 @@ Metrics layer(const std::string& dir, int l, int count, Device* gpu) {
     auto down = read_panel(dir, l, "down", count*d_size);
     auto gu_dot = Type == IQ4 ? dot_iq4_xs_q8_K_opt :
                   Type == Q4 ? dot_q4_K_q8_K_opt : dot_q5_K_q8_K_opt;
-    auto down_dot = down_type == Q5 ? dot_q5_K_q8_K_opt : dot_q6_K_q8_K_opt;
+    auto down_dot = down_type == Q4 ? dot_q4_K_q8_K_opt :
+                    down_type == Q5 ? dot_q5_K_q8_K_opt : dot_q6_K_q8_K_opt;
     std::vector<Panel> panels;
     std::vector<Down> columns;
     Metrics result;
@@ -186,7 +187,8 @@ Metrics layer(const std::string& dir, int l, int count, Device* gpu) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 2) throw std::runtime_error("expected sample directory");
+    const bool iq4 = argc == 3 && std::string(argv[2]) == "--iq4-xs";
+    if (argc != 2 && !iq4) throw std::runtime_error("expected sample directory [--iq4-xs]");
     std::unique_ptr<vramlift::q4::Device> gpu;
 #ifdef VL_TEST_CUDA
     gpu = vramlift::q4::make_device(16u << 20);
@@ -198,10 +200,11 @@ int main(int argc, char** argv) try {
                  "gu_equal,down_equal,trial0_zero_columns,down_bytes,trial0_column_bytes\n";
     for (int l = 0; l < 40; ++l) {
         int n = l==0 || l==7 || l==8 || l==19 || l==31 || l==32 || l==39 ? 8 : 2;
-        auto m = l < 8 ? layer<IQ4>(argv[1],l,n,gpu.get()) :
-                 l < 32 ? layer<Q4>(argv[1],l,n,gpu.get()) : layer<Q5>(argv[1],l,n,gpu.get());
-        std::cout << l << ',' << n << ',' << (l<8 ? "IQ4_XS" : l<32 ? "Q4_K" : "Q5_K")
-                  << ',' << (l<32 ? "Q5_K" : "Q6_K") << ',' << m.raw << ',' << m.packed
+        const int down = iq4 ? Q4 : l < 32 ? Q5 : Q6;
+        auto m = iq4 || l < 8 ? layer<IQ4>(argv[1],l,n,down,gpu.get()) :
+                 l < 32 ? layer<Q4>(argv[1],l,n,down,gpu.get()) : layer<Q5>(argv[1],l,n,down,gpu.get());
+        std::cout << l << ',' << n << ',' << (iq4 || l<8 ? "IQ4_XS" : l<32 ? "Q4_K" : "Q5_K")
+                  << ',' << (iq4 ? "Q4_K" : l<32 ? "Q5_K" : "Q6_K") << ',' << m.raw << ',' << m.packed
                   << ',' << m.literal << ',' << m.small_headers << ',' << m.gu << ',' << m.down
                   << ',' << m.zeros << ',' << m.down_bytes << ',' << m.down_logical << std::endl;
     }

@@ -58,6 +58,20 @@ VL_INLINE float madd(float a, float b, float c) {
 #endif
 }
 
+// Only Q5_K's scalar min term depends on the host compiler's FP contraction.
+VL_INLINE float q5_min(float scale, float total, float acc) {
+#if defined(VL_Q5_SEPARATE_MIN)
+#ifdef __CUDA_ARCH__
+    return __fadd_rn(__fmul_rn(scale, total), acc);
+#else
+    volatile float product = scale * total;
+    return product + acc;
+#endif
+#else
+    return madd(scale, total, acc);
+#endif
+}
+
 VL_INLINE int scale(const Byte* b, int g) {
     const Byte* s = b + 4;
     return g < 4 ? (s[g] & 63) : (s[g+4] & 15) | ((s[g-4] >> 6) << 4);
@@ -165,7 +179,7 @@ VL_INLINE int min_pair(const Byte* w, const Q8& x, int i) {
 struct Partial { float sum, bias; };
 
 // Each CUDA group of eight lanes follows the AVX2 integer partition, block order,
-// fused multiply-adds and final tree. Q5_K uses Strata's Linux FMA contract.
+// fused multiply-adds and final tree, including the host Q5_K min convention.
 template<int Type>
 VL_INLINE Partial lane_dot(const Byte* data, int r, int lane, const Q8* x, const Table& table) {
     UInt index = u32(data + 4*r);
@@ -203,7 +217,7 @@ VL_INLINE Partial lane_dot(const Byte* data, int r, int lane, const Q8* x, const
         if (Type == Q5 && lane == 0) {
             int m = 0;
             for (int i = 0; i < 4; ++i) m += min_pair(w, a, i);
-            acc.bias = madd(-a.d*dm, float(m), acc.bias);
+            acc.bias = q5_min(-a.d*dm, float(m), acc.bias);
         }
     }
     return acc;

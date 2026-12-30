@@ -49,6 +49,13 @@ using namespace vramlift::q4;
 void expect(bool ok, const char* why) {
     if (!ok) throw std::runtime_error(why);
 }
+void set_option(const char* name, const char* value = nullptr) {
+#ifdef _WIN32
+    expect(::_putenv_s(name, value ? value : "") == 0, name);
+#else
+    expect((value ? ::setenv(name, value, 1) : ::unsetenv(name)) == 0, name);
+#endif
+}
 void read_role(const std::string& dir, int layer, const char* role, Byte* p, size_t n) {
     char name[48];
     std::snprintf(name, sizeof(name), "/%02d_%s.bin", layer, role);
@@ -57,11 +64,12 @@ void read_role(const std::string& dir, int layer, const char* role, Byte* p, siz
 }
 enum class Probe { Normal, Fault, Dense, Zero };
 
-void check(const std::string& dir, int l, cpu::ExpertPool& pool, Cache& cache, Probe probe) {
+void check(const std::string& dir, int l, cpu::ExpertPool& pool, Cache& cache, Probe probe, bool iq4) {
     auto arithmetic = l == 19 ? cpu::NativeArithmetic::WindowInvariant : cpu::NativeArithmetic::Default;
     cpu::NativeFmt fmt{};
     std::string error;
-    if (!cpu::native_fmt(l < 8 ? IQ4 : l < 32 ? Q4 : Q5, l < 32 ? Q5 : Q6, width, hidden, fmt, error))
+    if (!cpu::native_fmt(iq4 || l < 8 ? IQ4 : l < 32 ? Q4 : Q5, iq4 ? Q4 : l < 32 ? Q5 : Q6,
+                         width, hidden, fmt, error))
         throw std::runtime_error(error);
     const size_t n = fmt.up_off, d = fmt.bytes - fmt.down_off;
     constexpr int count = 2;
@@ -157,38 +165,39 @@ void check(const std::string& dir, int l, cpu::ExpertPool& pool, Cache& cache, P
 
 int main(int argc, char** argv) try {
     using namespace vramlift::q4;
-    expect(argc == 2, "expected sample directory");
-    ::setenv("VRAMLIFT_QWEN4_ACCOUNT","0",1);
-    ::setenv("VRAMLIFT_QWEN4_MIB","0",1);
+    const bool iq4 = argc == 3 && std::string(argv[2]) == "--iq4-xs";
+    expect(argc == 2 || iq4, "expected sample directory [--iq4-xs]");
+    set_option("VRAMLIFT_QWEN4_ACCOUNT", "0");
+    set_option("VRAMLIFT_QWEN4_MIB", "0");
     expect(!reserve(), "extension is not opt-in");
-    ::setenv("VRAMLIFT_QWEN4_ACCOUNT","1",1);
+    set_option("VRAMLIFT_QWEN4_ACCOUNT", "1");
     expect(bool(reserve()), "cannot enable baseline counters");
-    ::setenv("VRAMLIFT_QWEN4_MIB","12",1);
-    ::setenv("VRAMLIFT_QWEN4_DOWN_MIB","8",1);
-    ::setenv("VRAMLIFT_QWEN4_AFTER","1",1);
-    ::setenv("VRAMLIFT_QWEN4_MAX_ACTIVE","512",1);
+    set_option("VRAMLIFT_QWEN4_MIB", "12");
+    set_option("VRAMLIFT_QWEN4_DOWN_MIB", "8");
+    set_option("VRAMLIFT_QWEN4_AFTER", "1");
+    set_option("VRAMLIFT_QWEN4_MAX_ACTIVE", "512");
     cpu::ExpertPool pool(2,false,true);
     for (const char* mode : {"0","1"}) {
-        ::setenv("VRAMLIFT_QWEN4_SYNC",mode,1);
-        ::setenv("VRAMLIFT_QWEN4_CHECK",mode,1);
+        set_option("VRAMLIFT_QWEN4_SYNC", mode);
+        set_option("VRAMLIFT_QWEN4_CHECK", mode);
         auto cache = reserve();
         expect(bool(cache), "cannot initialize test tier");
-        for (int l : {0,19,39}) check(argv[1], l, pool, *cache, Probe::Normal);
+        for (int l : {0,19,39}) check(argv[1], l, pool, *cache, Probe::Normal, iq4);
     }
-    ::setenv("VRAMLIFT_QWEN4_MIB","2",1);
-    ::unsetenv("VRAMLIFT_QWEN4_MAX_ACTIVE");
-    ::unsetenv("VRAMLIFT_QWEN4_AFTER");
-    ::unsetenv("VRAMLIFT_QWEN4_CHECK");
+    set_option("VRAMLIFT_QWEN4_MIB", "2");
+    set_option("VRAMLIFT_QWEN4_MAX_ACTIVE");
+    set_option("VRAMLIFT_QWEN4_AFTER");
+    set_option("VRAMLIFT_QWEN4_CHECK");
     for (auto probe : {Probe::Dense, Probe::Zero}) {
         auto cache = reserve();
         expect(bool(cache), "cannot initialize small tier");
-        check(argv[1],19,pool,*cache,probe);
+        check(argv[1],19,pool,*cache,probe,iq4);
     }
-    ::setenv("VRAMLIFT_QWEN4_AFTER","1",1);
+    set_option("VRAMLIFT_QWEN4_AFTER", "1");
     auto broken = reserve();
     expect(bool(broken), "cannot initialize test tier");
     inject_error = true;
-    check(argv[1],0,pool,*broken,Probe::Fault);
+    check(argv[1],0,pool,*broken,Probe::Fault,iq4);
     std::cout << "PASS: ExpertPool, synchronous and asynchronous admission, "
                  "mapped roles, budget, dense/sparse fallback, injected error\n";
     return 0;

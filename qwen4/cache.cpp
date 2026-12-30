@@ -34,9 +34,12 @@ bool supported(int l, const NativeFmt& f) {
     if (l < 0 || l >= layers || f.n_embd != width || f.n_ff != hidden ||
         f.gu_act != 15 || f.d_act != 15 || f.had_block || f.had_gu || f.had_d || f.tail_off)
         return false;
-    const int gu = l < 8 ? IQ4 : l < 32 ? Q4 : Q5;
-    const int down = l < 32 ? Q5 : Q6;
-    return f.gu_type == gu && f.d_type == down &&
+    // Select by the actual GGUF descriptors. UD-IQ4_XS uses IQ4_XS/Q4_K
+    // throughout. UD-Q4_K_M changes formats twice in its 40 layers.
+    const int gu = f.gu_type, down = f.d_type;
+    const bool known = (gu == IQ4 && (down == Q4 || down == Q5)) ||
+                       (gu == Q4 && down == Q5) || (gu == Q5 && down == Q6);
+    return known &&
            f.gu_row == size_t(stride(gu)*blocks) && f.d_row == size_t(stride(down)*2) &&
            f.act_bytes == blocks*sizeof(Q8) && f.h_bytes == 2*sizeof(Q8);
 }
@@ -47,6 +50,7 @@ const Byte* role(const Byte* blob, size_t offset) {
 }
 
 struct Entry {
+    int gu_type = -1, down_type = -1;
     unsigned visits = 0;
     bool pending = false, ready = false, verified = false, down_pending = false;
     std::atomic<bool> needs_down{false}, down_checked{false};
@@ -206,7 +210,7 @@ class Tier final : public Cache {
     }
 
     bool room_for_down(const NativeFmt& f) const {
-        const size_t expanded_headers = f.d_type == Q5 ? 4*4096 : 0;
+        const size_t expanded_headers = f.d_type == Q6 ? 0 : 4*4096;
         return host_budget-host_used >= width*f.d_row + expanded_headers;
     }
 
@@ -246,12 +250,20 @@ class Tier final : public Cache {
             const auto& job = jobs[j];
             const auto& f = job.fmt ? *job.fmt : base;
             if (!job.blob || job.nt != 1 || !job.nact[0] || job.vl.id < 0 ||
-                job.vl.id >= experts || !supported(l,f)) continue;
+                job.vl.id >= experts || !supported(l,f) ||
+                f.gu_type != base.gu_type || f.d_type != base.d_type) continue;
             if (!activation) activation = job.nact[0];
             if (activation != job.nact[0]) continue;
             ++candidates;
             const int key = l*experts + job.vl.id;
             auto& entry = entries[key];
+            // The directory is keyed by layer and expert. A caller changing
+            // the quantization for that key must not decode a stale panel.
+            if (entry.gu_type < 0) {
+                entry.gu_type = f.gu_type;
+                entry.down_type = f.d_type;
+            }
+            if (entry.gu_type != f.gu_type || entry.down_type != f.d_type) continue;
             if (!entry.ready) admit(key, f, job.blob);
             if (!entry.ready) continue;
             map[n] = j;
@@ -275,8 +287,13 @@ class Tier final : public Cache {
                     cpu::native_gu_rows_invariant(f, job.blob, job.nact, 1, dst, 0, hidden);
                 else
                     cpu::native_gu_rows(f, job.blob, job.nact, 1, dst, 0, hidden);
-                if (std::memcmp(ff[i], expected, sizeof(expected)))
+                if (std::memcmp(ff[i], expected, sizeof(expected))) {
+                    int first = 0;
+                    while (first < hidden && !std::memcmp(ff[i]+first, expected+first, sizeof(float))) ++first;
+                    std::fprintf(stderr, "vramlift: gate/up mismatch at layer %d expert %d row %d\n",
+                                 l, job.vl.id, first);
                     throw std::runtime_error("gate/up mismatch");
+                }
                 entry.verified = true;
                 ++checks;
             } else {

@@ -9,9 +9,9 @@
 | Model | Integration | Evidence |
 |---|---|---|
 | [Muse-Glimmer 1.5 30B](docs/benchmark.md) | Strata Glimmer | Full 28-prompt comparison on a 12 GiB capped T4 |
-| [Qwen4-35B-A3B](qwen4/README.md) | Strata `q4_lite`, UD-Q4_K_M | 40 layers, 122 experts, 1,499,136 bit-exact projection outputs on CPU. GPU execution pending |
+| [Qwen4-35B-A3B](qwen4/README.md) | Strata `q4_lite`, UD-Q4_K_M + UD-IQ4_XS | Per format, 40 layers, 122 experts, 1,499,136 bit-exact CPU outputs. GPU execution pending |
 
-The [Qwen4 port](qwen4/) uses a separate routed-expert cache and preserves the model's original quantized values. Its sampled gate/up storage decreased **2.36%**. [Open the Qwen4 CUDA check in Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb).
+The [Qwen4 port](qwen4/) uses a separate routed-expert cache and preserves the model's original quantized values. Sampled gate/up storage fell **2.36%** for UD-Q4_K_M and **0.74%** for UD-IQ4_XS. [Windows desktop client](qwen4/windows/). [Open the Qwen4 CUDA check in Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb).
 
 ## Muse-Glimmer 1.5 30B
 

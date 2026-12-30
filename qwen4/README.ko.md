@@ -2,11 +2,17 @@
 
 [English](README.md) · [Colab 검증 노트북](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb) · [40개 층별 결과](../results/qwen4-35b-a3b/host.csv)
 
-[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)의 [Unsloth UD-Q4_K_M](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-Q4_K_M) 가중치를 [Strata의 `q4_lite` 엔진](https://github.com/Niko1221/Strata/blob/464a7bde8c67caf98a65a971fa8bc9856720941c/docs/QWEN4_35B.md)에서 처리하는 실험용 패치입니다. 텍스트 모델의 40개 층을 대상으로 하며 라우터가 고른 8개 전문가, 공유 전문가, 모델 구조와 양자화 값을 그대로 유지합니다.
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)의 [Unsloth UD-Q4_K_M](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-Q4_K_M)과 [UD-IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-IQ4_XS) 가중치를 [Strata의 `q4_lite` 엔진](https://github.com/Niko1221/Strata/blob/464a7bde8c67caf98a65a971fa8bc9856720941c/docs/QWEN4_35B.md)에서 처리하는 실험용 패치입니다. 텍스트 모델의 40개 층을 대상으로 하며 라우터가 고른 8개 전문가, 공유 전문가, 모델 구조와 양자화 값을 그대로 유지합니다.
 
 **검증 범위**
 
-실제 전문가 122개의 가중치와 합성 입력으로 CPU 검증을 마쳤습니다. CUDA 커널은 T4와 RTX 3060에 해당하는 SM 7.5와 SM 8.6으로 컴파일했습니다. Qwen4의 실제 GPU 실행, 다음 토큰 일치율, 전체 모델의 RAM 읽기 절감률, 디코딩 속도는 아직 측정하지 않았습니다. 프로젝트 첫 화면의 T4 성능 수치는 Muse-Glimmer에서 측정한 값입니다.
+양자화 형식별로 실제 전문가 122개의 가중치와 합성 입력으로 CPU 검증을 마쳤습니다. CUDA 커널은 T4와 RTX 3060에 해당하는 SM 7.5와 SM 8.6으로 컴파일했습니다. Qwen4의 실제 GPU 실행, 다음 토큰 일치율, 전체 모델의 RAM 읽기 절감률, 디코딩 속도는 아직 측정하지 않았습니다. 프로젝트 첫 화면의 T4 성능 수치는 Muse-Glimmer에서 측정한 값입니다.
+
+## Windows에서 UD-IQ4_XS 사용
+
+[Windows 앱](windows/README.md)에서 이미 준비된 Strata 폴더를 선택해 한국어 질문을 입력할 수 있습니다. [빠른 사용법](windows/QUICKSTART.ko.txt)에는 답변 생성, 세 번의 비교 실행, 결과 저장 위치가 나와 있습니다. 선택한 폴더의 40층 trunk, PLE 표, 전문가 프로필과 native pack을 읽습니다. Compact 전용 파일은 지원하지 않습니다.
+
+[UD-IQ4_XS 표본](samples-iq4-xs.json)은 40개 층 모두 gate·up에 IQ4_XS, down에 Q4_K를 사용합니다. [Windows MSVC 측정값](../results/qwen4-35b-a3b/host-iq4-xs-msvc.csv)에서 gate·up 저장량이 135,921,664바이트에서 134,921,291바이트로 0.74% 감소했습니다. 첫 번째 합성 입력에서 강제로 열 단위 계산을 하면 down의 논리적 읽기량이 71,958,528바이트에서 59,863,040바이트로 줄었습니다. 실제 디코딩에서는 희소성에 따라 기존 커널도 사용하므로 전체 RAM 절감률은 이 수치로 알 수 없습니다.
 
 ## 동작 원리
 
@@ -18,7 +24,7 @@
 
 추가 GPU 공간은 Strata가 `--expert-cache auto` 크기를 계산하기 전에 예약합니다. 기존 전체 전문가 캐시의 저장 형식은 유지되며, 예약한 만큼 그 캐시에 담을 수 있는 전문가 수가 줄어들 수 있습니다. 반복 사용이 드문 요청은 준비 비용을 회수하지 못할 수 있습니다.
 
-## 실제 가중치로 확인한 결과
+## UD-Q4_K_M 가중치로 확인한 결과
 
 | 층 | Gate·up | Down | 전문가 수 | 원래 gate·up | 압축 후 | 절감률 |
 |---|---|---|---:|---:|---:|---:|

@@ -2,11 +2,19 @@
 
 [한국어](README.ko.md) · [Open the projection check in Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb) · [Per-layer results](../results/qwen4-35b-a3b/host.csv)
 
-This experimental port targets the [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) text trunk, the [Unsloth UD-Q4_K_M shards](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-Q4_K_M) and the main [Strata `q4_lite` engine](https://github.com/Niko1221/Strata/blob/464a7bde8c67caf98a65a971fa8bc9856720941c/docs/QWEN4_35B.md). It keeps the router, eight selected experts, shared expert, quantizers and model dimensions unchanged.
+This experimental port targets the [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) text trunk, the [Unsloth UD-Q4_K_M shards](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-Q4_K_M), [UD-IQ4_XS shards](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-IQ4_XS) and the main [Strata `q4_lite` engine](https://github.com/Niko1221/Strata/blob/464a7bde8c67caf98a65a971fa8bc9856720941c/docs/QWEN4_35B.md). It keeps the router, eight selected experts, shared expert, quantizers and model dimensions unchanged.
 
 **Validation status**
 
-Host tests passed on 122 experts across all 40 trunk layers. The CUDA kernels compiled for SM 7.5 and SM 8.6. Hardware execution, token agreement, end-to-end speed and whole-model memory traffic remain unmeasured for Qwen4. The T4 numbers in the project overview apply to Muse-Glimmer.
+For each format, host tests passed on 122 experts across all 40 trunk layers. The CUDA kernels compiled for SM 7.5 and SM 8.6. Hardware execution, token agreement, end-to-end speed and whole-model memory traffic remain unmeasured for Qwen4. The T4 numbers in the project overview apply to Muse-Glimmer.
+
+## Windows and UD-IQ4_XS
+
+The [Windows x64 desktop client](windows/README.md) opens a prepared UD-IQ4_XS installation and compares single-turn text generation with the tier off, on and checked. The [Korean quick start](windows/QUICKSTART.ko.txt) describes model selection and the local logs. This client requires the 40-layer trunk and corresponding native pack.
+
+All 40 UD-IQ4_XS trunk layers use IQ4_XS gate/up and Q4_K down. [The sample manifest](samples-iq4-xs.json) pins 120 ranges totaling 207,880,192 bytes. In the [MSVC host run](../results/qwen4-35b-a3b/host-iq4-xs-msvc.csv), the sampled gate/up payload fell from 135,921,664 to 134,921,291 bytes **(0.74%)**. The forced column path addressed 59,863,040 logical down bytes versus 71,958,528 for the first synthetic input. Actual live selection depends on sparsity. These figures do not establish whole-model traffic savings or a speedup.
+
+Pass `--iq4-xs` to `samples.py` and after the sample directory to `vramlift_host`, `vramlift_cuda` and `vramlift_pool` to use this variant. Use different sample directories for the two variants.
 
 ## What changes during decoding
 
@@ -15,11 +23,11 @@ Host tests passed on 122 experts across all 40 trunk layers. The CUDA kernels co
 3. [The codec](pack.hpp) preserves every original coefficient and code. It packs the high bytes of FP16 scales when their range permits, uses two context tables and eight byte-oriented rANS streams per row, and keeps an uncompressed row if coding would increase its size. The row directory is included in the reported payload.
 4. [CUDA](device.cuh) consumes the resident rows and one Q8_K vector. Groups of eight lanes reproduce Strata's AVX2 partial sums, signed-byte behavior, FMA order and reduction tree. The host applies SiLU and multiplication. Strata then quantizes the hidden vector as usual.
 5. The first promoted result for each expert is checked against the CPU. A mismatch restores native work and disables the tier. With `VRAMLIFT_QWEN4_CHECK=1` every promoted result is checked.
-6. The CPU observes the actual quantized hidden vector. Only a sufficiently sparse observation requests a [column-oriented copy](down.cpp) on a later hit. The AVX2 kernel skips exactly zero columns and handles the original Q5_K and Q6_K bias terms. Dense inputs use Strata's native down kernel. The first use of the column kernel is checked too.
+6. The CPU observes the actual quantized hidden vector. Only a sufficiently sparse observation requests a [column-oriented copy](down.cpp) on a later hit. The AVX2 kernel skips exactly zero columns and handles the original Q4_K, Q5_K and Q6_K bias terms. Dense inputs use Strata's native down kernel. The first use of the column kernel is checked too.
 
 The GPU reservation comes **before** `--expert-cache auto`. The normal full-expert cache may shrink. This port compresses the additional gate/up tier and leaves the primary cache's layout intact. Its value depends on reuse, transfer time and displaced full-expert hits. Packing an expert can cost more than it saves on a short prompt. The feature is off by default.
 
-## Inspect the evidence
+## Inspect the UD-Q4_K_M evidence
 
 [The sample manifest](samples.json) pins the first shard, byte ranges, formats and SHA-256 digests. Layers 0, 7, 8, 19, 31, 32 and 39 use the first eight experts each. Each remaining layer uses the first two. These are fixed samples, not a trace of actual router choices.
 

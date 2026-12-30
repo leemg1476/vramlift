@@ -1,0 +1,934 @@
+{
+  "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+  "revision": "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda",
+  "shard": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+  "geometry": {
+    "hidden_size": 2048,
+    "expert_size": 512,
+    "layers": 40,
+    "experts_per_layer": 256,
+    "top_k": 8
+  },
+  "layers": [
+    {
+      "layer": 0,
+      "first_expert": 0,
+      "experts": 8,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 359859296,
+        "bytes": 4456448,
+        "sha256": "d0fae4976a62f64b0bddf737cc8edd50d4d70e82d4cbf30ef577e603a7ea8e27"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 502465632,
+        "bytes": 4456448,
+        "sha256": "76e9d7d0a7c654dc96d89709139f91768aed7cb6e07b767157a0773975490403"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 11768366176,
+        "bytes": 4718592,
+        "sha256": "9fcacc33091b1a7b91c62eff9b957229b86803926b415dfde24355ed9d64a6f7"
+      }
+    },
+    {
+      "layer": 1,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 645071968,
+        "bytes": 1114112,
+        "sha256": "4a5dd74a55362693f1bd1f3b81268cb33e170a40c36372ad3b1379c674092dd0"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 787678304,
+        "bytes": 1114112,
+        "sha256": "992038d81cf9dfa0981649a098bc933605722789436302c5d2ffe00cbcdea2ec"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 11919361120,
+        "bytes": 1179648,
+        "sha256": "ff9d4686236ca91d4793576f7e77b93653a178afdfa8fc80d3bd2b82c484078f"
+      }
+    },
+    {
+      "layer": 2,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 930284640,
+        "bytes": 1114112,
+        "sha256": "c4de90ead998e96cc2e40bc6d67a5dd6c886915b268f47685ac05a1b0f34379c"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 1072890976,
+        "bytes": 1114112,
+        "sha256": "de36789ec042cba76285ea2759d1468fb8ee6dd6c3050e984adcd5a96dc69d73"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 12070356064,
+        "bytes": 1179648,
+        "sha256": "d230a54469d6b9098152e59772b7011e260da33de35aec145bc74b8b6f8f86ea"
+      }
+    },
+    {
+      "layer": 3,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 1215497312,
+        "bytes": 1114112,
+        "sha256": "5096b804ac8eb4fb6bca30f1b06ee87ecddd77d3cdb3308b1c3e9246dd12c3ec"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 1358103648,
+        "bytes": 1114112,
+        "sha256": "37c3c813961045d84c0ee8664bf909dbe43e3678e701b4ce118187ad91bb07d9"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 12221351008,
+        "bytes": 1179648,
+        "sha256": "12efce6306f3e709827b514bc6031c01b8d982cc446fc13ab9af0b0d7c76f8ee"
+      }
+    },
+    {
+      "layer": 4,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 1500709984,
+        "bytes": 1114112,
+        "sha256": "2f689e496051d68cdc1a25153025b516e83918cd8d49a9db4e6a3aa99897fd97"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 1643316320,
+        "bytes": 1114112,
+        "sha256": "bd37b653f1c556d522e90d3af311ae5885852102c061a90d159da0f414b373a6"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 12372345952,
+        "bytes": 1179648,
+        "sha256": "4b28fdd6d220adb6c50819c3756754c240b501f5598b605c39a6f4666e61fb5c"
+      }
+    },
+    {
+      "layer": 5,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 1785922656,
+        "bytes": 1114112,
+        "sha256": "259c05a888d3b2f9bc6fdfa6829a15571b0186fd7b2bb146c71db3ddd2f3fcf6"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 1928528992,
+        "bytes": 1114112,
+        "sha256": "b75ebe1c49497aee8c787c5baa07d1addb4e20a98bc3dfff38bcfcf315beba27"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 12523340896,
+        "bytes": 1179648,
+        "sha256": "f1cb26e40756772d2fae214ea6848e65ecaf95e404fa519ed1a9ea7543b63c47"
+      }
+    },
+    {
+      "layer": 6,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 2071135328,
+        "bytes": 1114112,
+        "sha256": "9884942a2960fbd2e07355fe5a770ca36f4b2192d0ca862d026ff3ace6598a14"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 2213741664,
+        "bytes": 1114112,
+        "sha256": "f6e8e0b25d9783dc25431159c8074203c96a147102cf34d664c774968a7b9a28"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 12674335840,
+        "bytes": 1179648,
+        "sha256": "ddff9c93954f3e643054cae9e10bb7b7e0d5f9c88e85f6826f00f4f0c2d9583d"
+      }
+    },
+    {
+      "layer": 7,
+      "first_expert": 0,
+      "experts": 8,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 2356348000,
+        "bytes": 4456448,
+        "sha256": "7afc5b237c0f23695d91803d9ad112d497e241774671b19e62c1e993c0696664"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 2498954336,
+        "bytes": 4456448,
+        "sha256": "7f43edf28e3eab3cc2ce117d1fe09174df6160aafadfc2e1cb9e2482bdb3c6aa"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 12825330784,
+        "bytes": 4718592,
+        "sha256": "7b70e89511586070a69bf5387503b373fbcc5f547a8cf081d019ad34bb3ee8b6"
+      }
+    },
+    {
+      "layer": 8,
+      "first_expert": 0,
+      "experts": 8,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 4352836704,
+        "bytes": 4456448,
+        "sha256": "d9a04c4a23dd76b54f86a9a828c5b503ed90f7b0638cf6139a7e8e859f476880"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 4495443040,
+        "bytes": 4456448,
+        "sha256": "208ef32ff6c22be329543805fd92aa0bd167083fd2894f334527a3e3cf938dba"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 13882295392,
+        "bytes": 4718592,
+        "sha256": "4bcd71da6c060546af7c19f05fd59a8f9a3923377e6886047c656ce88756f36c"
+      }
+    },
+    {
+      "layer": 9,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 4638049376,
+        "bytes": 1114112,
+        "sha256": "ffa799e61f5eed3b37f5975f28472a6ef4b5942d60a859adf26aec7685a04271"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 4780655712,
+        "bytes": 1114112,
+        "sha256": "f8d449fc6459165f9ec99505f629374d4e54d55a23b4f4933a248273d732a9dc"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 14033290336,
+        "bytes": 1179648,
+        "sha256": "ac76851b7a2a135448c51a1d3dbad11c962ab145cad3ed16df811a060736b1bb"
+      }
+    },
+    {
+      "layer": 10,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 2641560672,
+        "bytes": 1114112,
+        "sha256": "ca55be9bcee483fae8cc5382c9e432135b733e0a3ca4dc9456c65ba377331272"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 2784167008,
+        "bytes": 1114112,
+        "sha256": "f78906641ca1fb93451b1c2eb72dc29e2513f14fc48f8f785fe8f78f34b83299"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 12976325728,
+        "bytes": 1179648,
+        "sha256": "a61cac2c3ebff655fa0548f1defb6bde8f1b75ce8cccfc09f0aa84ff3bbe4880"
+      }
+    },
+    {
+      "layer": 11,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 2926773344,
+        "bytes": 1114112,
+        "sha256": "87f04734d6920687c7727ebc524ba94e32c7209ca7ca08e886725b5dbbdd1c38"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 3069379680,
+        "bytes": 1114112,
+        "sha256": "8a3d9f3b1bb3c1b6e4b683c59128c47b485145dd0c16516c2862223431b08a6a"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 13127320672,
+        "bytes": 1179648,
+        "sha256": "f8dbacb93acebd1d2f8ad2f29de4b40bdda2870fd56d5fd7689ed608989596e8"
+      }
+    },
+    {
+      "layer": 12,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 3211986016,
+        "bytes": 1114112,
+        "sha256": "369b9dd934231be38e8b2a03f0eebd51aee2db5d1a7653fd50420e279a43c890"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 3354592352,
+        "bytes": 1114112,
+        "sha256": "e150cf9ee0f789456a1031c11944fceb20ac55adf44eb3e77ab70a3e80761dc5"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 13278315616,
+        "bytes": 1179648,
+        "sha256": "28c4b83219978236b11ed9b46ef82bdc4d2987afccf27b0caeb848a3f3ebeacc"
+      }
+    },
+    {
+      "layer": 13,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 3497198688,
+        "bytes": 1114112,
+        "sha256": "8d56cae69a642a450d380ce624ba6c1983cdbfd07a7e3e7ddfa61e0502f1b893"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 3639805024,
+        "bytes": 1114112,
+        "sha256": "786632a777d6d931ac0a1e1a8e495aa44be52a68b3a5d51c31e7bf31bd17a1b8"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 13429310560,
+        "bytes": 1179648,
+        "sha256": "c2c861d1181463c24fac49b155244303f60115281b865ccfe756313a5f42b90d"
+      }
+    },
+    {
+      "layer": 14,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 3782411360,
+        "bytes": 1114112,
+        "sha256": "be4aa503a515543fada4f7e008a82df618b393670ea88cf59edb2fe2654b305e"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 3925017696,
+        "bytes": 1114112,
+        "sha256": "77861a82064f23f0cbc679ed13160b5457f35bd3f07601cb861f356b4ddc70ad"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 13580305504,
+        "bytes": 1179648,
+        "sha256": "9e4a72696a02db57fa07544ac228dfc5a8ed6afac3c8ea7334317ee8d8245484"
+      }
+    },
+    {
+      "layer": 15,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 4067624032,
+        "bytes": 1114112,
+        "sha256": "934fea131cf444a9307c3aad37bde9b92a8ab0ec1e6f2186a5935791b8933d73"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 4210230368,
+        "bytes": 1114112,
+        "sha256": "f8a6829a06dbd121ae115ba73870f82714307f261befc12b5bf0149b77403874"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 13731300448,
+        "bytes": 1179648,
+        "sha256": "0b9296694a0f8a415a0e98b221cb6c07c5c0dcd8a7261f9888d1265197bf76f5"
+      }
+    },
+    {
+      "layer": 16,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 4923262048,
+        "bytes": 1114112,
+        "sha256": "6e3567a18285217f36429432a102d8b586e0718dd99fa607b583068ac74b7eee"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 5065868384,
+        "bytes": 1114112,
+        "sha256": "9c5d3cd3d4c2b698de5d01f05da4f41d8dfecbcff0ad05b09be09ff2ac122850"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 14184285280,
+        "bytes": 1179648,
+        "sha256": "6dd60c35bbc72fcfa147e8c373a666e0a277d48a7f52cc4c9c1de5d3053cd3b5"
+      }
+    },
+    {
+      "layer": 17,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 5208474720,
+        "bytes": 1114112,
+        "sha256": "00041679ff7f50caf7aee017bd8e994e28befe473b4056734843eafeb59a3979"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 5351081056,
+        "bytes": 1114112,
+        "sha256": "669b5fb69a06db8623dd2f77b0d891d2dc56f24901a44aaa252c0331bcc47de9"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 14335280224,
+        "bytes": 1179648,
+        "sha256": "44c656ff52be50bb13f2e0085c10f54c465f55553fc59095014018696d7865c2"
+      }
+    },
+    {
+      "layer": 18,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 5493687392,
+        "bytes": 1114112,
+        "sha256": "f12b425c92db54bd6ceefae1a8f17d2d3208258ecce96de2718deaa9823e0d58"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 5636293728,
+        "bytes": 1114112,
+        "sha256": "b1e92c29aafb19ba31404aa624e8c58e5d20fb815520da1e17aad7dabe8ba068"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 14486275168,
+        "bytes": 1179648,
+        "sha256": "74fe90b91a2489da06e581adf937b88c16e41fce6c26386dae24bc144294e817"
+      }
+    },
+    {
+      "layer": 19,
+      "first_expert": 0,
+      "experts": 8,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 5778900064,
+        "bytes": 4456448,
+        "sha256": "cdfb764fa3ac35bc5cbff78845a86f5d17818c4e62992c43fa799b69c80b44be"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 5921506400,
+        "bytes": 4456448,
+        "sha256": "62c325907baeb24dceb0cc012907e9396529528bb763c66834b24e85d33d9992"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 14637270112,
+        "bytes": 4718592,
+        "sha256": "b04266603a45b606a6b0acd68977639796907591a30c34e9ef12cceeec1bad81"
+      }
+    },
+    {
+      "layer": 20,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 6064112736,
+        "bytes": 1114112,
+        "sha256": "bf104a183a484f592f91bccbead25978e3181e76386d2a4bd8550ef0eefa5d6c"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 6206719072,
+        "bytes": 1114112,
+        "sha256": "cd250d4969da5d80e45de4f9a40f3c65563389e4cb9a89676fdb72d5bf94d038"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 14788265056,
+        "bytes": 1179648,
+        "sha256": "1aff4d3c007f5cf424f127594484d8349ea8563ca3e0668995fe28086ec4241b"
+      }
+    },
+    {
+      "layer": 21,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 6349325408,
+        "bytes": 1114112,
+        "sha256": "575233b2f4484696a67a8e82d322fccd4d6ee4c8db530d9221337d723219a58f"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 6491931744,
+        "bytes": 1114112,
+        "sha256": "f31cb6b4d0038b102544e147cfb9d48d877af6a150e02436aadb92994152355e"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 14939260000,
+        "bytes": 1179648,
+        "sha256": "fa9598113c61a8c033b3aa21bc9c4c5aaf837e78bed83727f7d60110ed8c9e71"
+      }
+    },
+    {
+      "layer": 22,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 6634538080,
+        "bytes": 1114112,
+        "sha256": "5e1992d7642320d2a47db129a427cdf6391c878c1f4db9dabff9190f604a1c77"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 6777144416,
+        "bytes": 1114112,
+        "sha256": "0f3cde02096e36a956e81dc557aad8f100b73ad0fcb609abfaa4d23752cced18"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 15090254944,
+        "bytes": 1179648,
+        "sha256": "e29954f484973912baf10330053da66f606b0108963d089ade5a6e653acfd494"
+      }
+    },
+    {
+      "layer": 23,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 6919750752,
+        "bytes": 1114112,
+        "sha256": "dd2a39dbb5e94f0c9ac3848037c7cd3b1904f0fb45271df30daa866401431d1a"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 7062357088,
+        "bytes": 1114112,
+        "sha256": "6b2b22b2e7e2d858ef56258b841565045d0f6826fc85eb6cd0dd9da95f78c969"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 15241249888,
+        "bytes": 1179648,
+        "sha256": "c498dda0addcb75c8228a047c9cbb087b5fd8aac44b4272b05955a779a8e1728"
+      }
+    },
+    {
+      "layer": 24,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 7204963424,
+        "bytes": 1114112,
+        "sha256": "c41e3d209caf5ff7e9ae8ff6f93b1f39a6f8dc2a4756e52aa3ab199507104d81"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 7347569760,
+        "bytes": 1114112,
+        "sha256": "a1472450d83cffde5ef102122a784d7029895d19461d44afff5d42960c043c8c"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 15392244832,
+        "bytes": 1179648,
+        "sha256": "ecb919fee167c522932c617e5100920c7f5e39854ebd2500410744c17edeb772"
+      }
+    },
+    {
+      "layer": 25,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 7490176096,
+        "bytes": 1114112,
+        "sha256": "c3fdbf8d8f292494b893a29c3c70439678b9a159fe6b644f0ab08eccb43e42f4"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 7632782432,
+        "bytes": 1114112,
+        "sha256": "8afcad4527886401b86b7766d864b58ea04c5a4c896ff3ddcf74278340251db4"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 15543239776,
+        "bytes": 1179648,
+        "sha256": "57ce3d303f6e88afede68ededf0ef4502ae38c8237a0ad0ad2852009e31f1ae3"
+      }
+    },
+    {
+      "layer": 26,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 7775388768,
+        "bytes": 1114112,
+        "sha256": "b4a4bd5705f8e5f792898f0d44a4dbff059e7a74f840b211b377854d0f641bdf"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 7917995104,
+        "bytes": 1114112,
+        "sha256": "d110a5a9de31361f0e6f85f2e8e00d7147adf4a7fedc876b3f78a63cee5fa8db"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 15694234720,
+        "bytes": 1179648,
+        "sha256": "423b8a6a805b2f780ca2a1b884b22b75f5c30ec7bf3b96ab7b918e890ab90e7c"
+      }
+    },
+    {
+      "layer": 27,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 8060601440,
+        "bytes": 1114112,
+        "sha256": "11f25845d210d052bbd0206e36ad6e01a992b28aec0b5f60c1003299c49e0693"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 8203207776,
+        "bytes": 1114112,
+        "sha256": "4d4097105bca5033557da204455c635e621acb5ebb7934eb54e568a1bce3cc8d"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 15845229664,
+        "bytes": 1179648,
+        "sha256": "61186ba57c68c3617f052b7e1f739caac8452786fd2625712da2ace280e59c83"
+      }
+    },
+    {
+      "layer": 28,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 8345814112,
+        "bytes": 1114112,
+        "sha256": "52ef562112a27f60ef488de4156c5f18bcf81a9dfd2ad2e336620606d66f4f01"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 8488420448,
+        "bytes": 1114112,
+        "sha256": "eaf38624b0ec79eb71aa1ac02d6c5f8fe82684aa6f29235dc932ef4309ad7f76"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 15996224608,
+        "bytes": 1179648,
+        "sha256": "855f77042361c7fd58adfed41e175c8f84ae85675a00442400d906f770fc9af3"
+      }
+    },
+    {
+      "layer": 29,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 8631026784,
+        "bytes": 1114112,
+        "sha256": "01dd0fb398a84467963b621f66e13470119586a33ca3eb7018ef11389a97a1fb"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 8773633120,
+        "bytes": 1114112,
+        "sha256": "06f51f65863f21e84c6d7f66990625693a7fdcdbd23f3f0f1a36e8e7cb7c3e78"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 16147219552,
+        "bytes": 1179648,
+        "sha256": "4a73e814e52f47b4de28aff8ee4dcaa9230016065a114b7b5e30df1896aed09f"
+      }
+    },
+    {
+      "layer": 30,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 8916239456,
+        "bytes": 1114112,
+        "sha256": "8b764a02cde1da8361c3b00dc9cacbc6508022286cb40786a46186abfd60e4b7"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 9058845792,
+        "bytes": 1114112,
+        "sha256": "ac33e06fb1c903a593026ab612030114f52cb8fed6c3a5526a3624f32c189577"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 16298214496,
+        "bytes": 1179648,
+        "sha256": "bff895e3f733caf38be1f75e54dd9d717a4e28709f22073a4e9c9b5ced36f6b5"
+      }
+    },
+    {
+      "layer": 31,
+      "first_expert": 0,
+      "experts": 8,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 9201452128,
+        "bytes": 4456448,
+        "sha256": "6db022025357541ade725cbd9572490dc8017771e906126b859d50e79151e71b"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 9344058464,
+        "bytes": 4456448,
+        "sha256": "c200320f3a10709fcb8eaecd3200881864d663133def37c2c0da3726b8b65fbb"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 16449209440,
+        "bytes": 4718592,
+        "sha256": "02592bcfc1164a6526551dd23fdfaa28e1ebbb5fb45b4cf81780004b06f94b07"
+      }
+    },
+    {
+      "layer": 32,
+      "first_expert": 0,
+      "experts": 8,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 9486664800,
+        "bytes": 4456448,
+        "sha256": "7409f7ff551d68c927793b7159ba8513c2c73da5e3d40fd6f571413fa9acf3bd"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 9629271136,
+        "bytes": 4456448,
+        "sha256": "e2218d4183346a0bfd3d4ec39d59dfbe95ca91aadbb9683d4ccb88e36e1472a2"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 16600204384,
+        "bytes": 4718592,
+        "sha256": "e3c3bdf1ae6db1921146a4713c92041809e934da81c68d4478e4f7f89cb57b49"
+      }
+    },
+    {
+      "layer": 33,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 9771877472,
+        "bytes": 1114112,
+        "sha256": "49415c6f0a99324ea545c678edaca88fe7ff55626dee86be0b4362101576f9c2"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 9914483808,
+        "bytes": 1114112,
+        "sha256": "69e2e1439308bf8f6107cb3f6fe608e5cd34d78c9767095a792e8f815b8f8bbe"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 16751199328,
+        "bytes": 1179648,
+        "sha256": "258b3e79c8fa49e03d6cd66825486d490953a340a44e1173b4c950efb948e375"
+      }
+    },
+    {
+      "layer": 34,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 10057090144,
+        "bytes": 1114112,
+        "sha256": "d8b81f7b793e529a6a010d82f8ece789a5e03ef58a6e78a63e9d87250031c6e1"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 10199696480,
+        "bytes": 1114112,
+        "sha256": "1b69e84b1fd4e8d3633fd7fb766f2b5be15a991d7fabe5f6729367dc6e8f453c"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 16902194272,
+        "bytes": 1179648,
+        "sha256": "adced97c5ed0936a6bfc9fb3c2230bc45df97b47ec72f8488ce1910f12807fdd"
+      }
+    },
+    {
+      "layer": 35,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 10342302816,
+        "bytes": 1114112,
+        "sha256": "e08e4984794367ac26fa920afbfc0882f0625695810b27eabf28f595fa17323e"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 10484909152,
+        "bytes": 1114112,
+        "sha256": "58eb7d7010f8254c951b549bb68e5487dad41062bc587b6bd54975d207ff1c76"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 17053189216,
+        "bytes": 1179648,
+        "sha256": "13cf3fa75d66e2a2da3d38528cf737809fa09d6f4695cdefa2014f6b6860efd3"
+      }
+    },
+    {
+      "layer": 36,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 10627515488,
+        "bytes": 1114112,
+        "sha256": "52313e82aaec4826ab2e9a7e0b5fe52db367f9cfcff90ecfd541271da7002e1d"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 10770121824,
+        "bytes": 1114112,
+        "sha256": "345b9afab36deb5cb7637bafe81d10babeab3ab39e1b3695e518dbad5305153c"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 17204184160,
+        "bytes": 1179648,
+        "sha256": "86b51f9d87dcb52c6f07c76e5742baf7b99469baac4e80542c688130ac6dae03"
+      }
+    },
+    {
+      "layer": 37,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 10912728160,
+        "bytes": 1114112,
+        "sha256": "ec74451fa29d3244a9717e388edad228eb0d4545eb70d77a3e91ab44c5719ae4"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 11055334496,
+        "bytes": 1114112,
+        "sha256": "b25a8890ffc2534ee227c1cab98c2c2fc9f3377c19e7c2eac003a0bc70cb3382"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 17355179104,
+        "bytes": 1179648,
+        "sha256": "4e25cf824f1c91519de579f8848cc92d97c5cb771a1bbc99da5ea8015e5a193d"
+      }
+    },
+    {
+      "layer": 38,
+      "first_expert": 0,
+      "experts": 2,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 11197940832,
+        "bytes": 1114112,
+        "sha256": "d75bbed0c160fccc2de0ba03d4cab5abf56f00744b21eecb3ad1a55c8ebc13fe"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 11340547168,
+        "bytes": 1114112,
+        "sha256": "7dde5065b3a2c2e13e96b27a7a31715f05518a7303aa4063dcf4bc4567a5148e"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 17506174048,
+        "bytes": 1179648,
+        "sha256": "0ed841fb9bf0a66ce77afd91cd4d92dd9e1cae3c9635d2cf0674f0c95509d969"
+      }
+    },
+    {
+      "layer": 39,
+      "first_expert": 0,
+      "experts": 8,
+      "gate": {
+        "format": "IQ4_XS",
+        "offset": 11483153504,
+        "bytes": 4456448,
+        "sha256": "53f771d6f7ae653fde9b1c68491c396ff0915c95af7867df57a46d1ba47f987c"
+      },
+      "up": {
+        "format": "IQ4_XS",
+        "offset": 11625759840,
+        "bytes": 4456448,
+        "sha256": "09c634101c86f99e96243977f806717f84255ccb4b984d6695192fb09b3e59a3"
+      },
+      "down": {
+        "format": "Q4_K",
+        "offset": 17657168992,
+        "bytes": 4718592,
+        "sha256": "aebf2fcb612d425ca085b5ab8fbc4ba267e506d7dff761d2e49db805e8310ba8"
+      }
+    }
+  ]
+}
