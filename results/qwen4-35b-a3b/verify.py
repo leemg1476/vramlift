@@ -23,13 +23,16 @@ PROMPTS = ("custom", "sky", "travel", "code", "coins")
 EXTRA = ("ref_slots down_rows down_checks fallback audit_down audit_fallback "
          "ref_end test_end first_diff live_matches").split()
 R4_HEADER = DESKTOP_HEADER + " " + " ".join(EXTRA)
+LOAN = "spills installed mapped stage_reads audit_spills".split()
+R5_HEADER = R4_HEADER + " " + " ".join(LOAN)
 
 
 def desktop_rows(lines):
-    """Read measurements.txt made by the r3 or r4 Windows app. No token IDs are needed."""
+    """Read measurements.txt made by the r3, r4 or r5 Windows app. No token IDs are needed."""
     lines = iter(lines)
     header = next(lines, "").strip().split()
-    r4 = header == R4_HEADER.split()
+    r5 = header == R5_HEADER.split()
+    r4 = r5 or header == R4_HEADER.split()
     if not r4 and header != DESKTOP_HEADER.split():
         raise ValueError("unexpected desktop columns")
     result = []
@@ -37,11 +40,14 @@ def desktop_rows(lines):
     methods = {"0": "packed", "1": "direct"}
     if r4:
         methods["2"] = "full"
+    if r5:
+        methods = {"3": "shared"}
+        fields += LOAN
     for n, line in enumerate(lines, 2):
         parts = line.split()
         if len(parts) != len(fields):
             raise ValueError(f"line {n}: expected {len(fields)} fields")
-        row = dict(zip(fields, parts), build="r4" if r4 else "r3")
+        row = dict(zip(fields, parts), build="r5" if r5 else "r4" if r4 else "r3")
         case = int(row["prompt"])
         if not 0 <= case < len(PROMPTS) or row["method"] not in methods:
             raise ValueError(f"line {n}: unknown prompt or method")
@@ -80,7 +86,7 @@ def validate_r4(row):
         raise ValueError("inconsistent first difference or end-token counters")
     hits, audit = int(row["hits"]), int(row["audit_checks"])
     used, checked, fallback, audited, missed = (int(row[k]) for k in EXTRA[1:6])
-    if row["method"] != "full":
+    if row["method"] not in ("full", "shared"):
         if fallback or missed or checked < 0 or not 0 <= checked <= used or audited < 0:
             raise ValueError("unexpected CPU down counters")
         return
@@ -89,15 +95,53 @@ def validate_r4(row):
             or used != (hits - fallback)*2048 or audited != (audit - missed)*2048
             or not 0 <= checked <= min(used, admitted*2048) or checked % 2048
             or (used > 0 and not checked) or int(row["down_extra"]) != (checked-used)*288
-            or int(row["admission_reads"]) != admitted*EXPERT or admitted*EXPERT >= tier):
+            or int(row["admission_reads"]) != admitted*EXPERT or admitted*EXPERT > tier
+            or (row["method"] == "full" and admitted*EXPERT == tier)):
         raise ValueError("inconsistent Q4_K down usage, checks or source reads")
+    if row["method"] == "shared":
+        spills, installed, mapped, stage, audit_spills = (int(row[k]) for k in LOAN)
+        gu_checks = hits - int(row["gu_avoided"])//GU
+        if (primary != base or tier > base*EXPERT or not admitted <= mapped <= base
+                or gu_checks > installed or checked > installed*2048
+                or not 0 < installed <= admitted or stage != 2*installed*EXPERT
+                or hits > installed*n or admitted > 40*256-primary
+                or not 0 <= spills <= 320*n-int(row["candidate_jobs"])
+                or not 0 <= audit_spills <= 320*n-audit
+                or (row["sequence_equal"] == "yes" and first == 0 and
+                    (spills != audit_spills or hits != audit or missed != fallback))):
+            raise ValueError("inconsistent slot sharing or copy counts")
 
 
 def add_end_metrics(data, rows):
-    if rows[0]["build"] == "r4":
+    if rows[0]["build"] in ("r4", "r5"):
         n = sum(int(r["ref_end"]) or int(r["tokens"]) for r in rows)
         matches = sum(int(r["live_matches"]) for r in rows)
         data.update(through_end_tokens=n, through_end_matches=matches, through_end_pct=100*matches/n)
+        if rows[0]["method"] == "shared":
+            count = sum(int(r["tokens"]) for r in rows)
+            spills = sum(int(r["spills"]) for r in rows)
+            staging = sum(int(r["stage_reads"]) for r in rows)
+            baseline, candidate = map(sum, zip(*(weight_bytes(r) for r in rows)))
+            jobs = sum(int(r["candidate_jobs"]) for r in rows)
+            hits = sum(int(r["hits"]) for r in rows)
+            fallback = sum(int(r["fallback"]) for r in rows)
+            admitted = sum(int(r["admission_reads"]) for r in rows)
+            installed = sum(int(r["installed"]) for r in rows)
+            scale = count * MIB
+            # Only spill and upload payloads cross the bus. The host buffer
+            # copy is another logical read, not an additional PCIe transfer.
+            data.update(cache_hits_pct=100*hits/jobs,
+                        down_fallback_pct=100*fallback/hits,
+                        cpu_compute_mib_per_token=(candidate-admitted-staging-spills*EXPERT)/scale,
+                        admission_mib_per_token=admitted/scale,
+                        spill_mib_per_token=spills*EXPERT/scale,
+                        staging_mib_per_token=staging/scale,
+                        weight_h2d_mib_per_token=(spills+installed)*EXPERT/scale,
+                        read_saving_before_staging_pct=100*(1-(candidate-staging)/baseline),
+                        # A counterfactual ceiling for this exact trace. The
+                        # restore operations cannot be skipped in a real run.
+                        read_saving_without_restores_pct=100*(1-(candidate-spills*EXPERT)/baseline),
+                        common_read_allowance_mib_per_token=(baseline-2*candidate)/(count*MIB))
         if rows[0]["method"] == "full":
             # The original admission copy is already counted. Also charge
             # the read into pinned staging and the PCIe DMA source read.
@@ -127,8 +171,10 @@ def measure(row):
     matches = int(row["matches"])
     if not (0 < n <= 1024 and 0 <= matches <= n and 0 < jobs <= n*40*8 and 0 < candidate_jobs <= n*40*8):
         raise ValueError("invalid token or job counters")
-    r4 = row["build"] == "r4"
+    r4 = row["build"] in ("r4", "r5")
     methods = {"direct", "packed", "full"} if r4 else {"direct", "packed"}
+    if row["build"] == "r5":
+        methods = {"shared"}
     if row["method"] not in methods or row["prompt"] not in PROMPTS:
         raise ValueError("unknown method or prompt")
     if not (0 < int(row["primary_slots"]) <= 40 * 256 and 2 <= int(row["tier_mib"]) <= (6144 if r4 else 2048)
@@ -142,17 +188,17 @@ def measure(row):
         raise ValueError("out-of-range admission or down counters")
     if overhead % math.gcd(GU, DOWN) or overhead < admissions * GU or ms_base <= 0 or ms_tier <= 0:
         raise ValueError("invalid admission or timing counters")
-    if row["sequence_equal"] not in {"yes", "no"} or row["build"] not in {"r2", "r3", "r4"}:
+    if row["sequence_equal"] not in {"yes", "no"} or row["build"] not in {"r2", "r3", "r4", "r5"}:
         raise ValueError("unknown sequence flag or build")
     if not (math.isfinite(ms_base) and math.isfinite(ms_tier)):
         raise ValueError("non-finite time")
     if r4:
         validate_r4(row)
-    if row["build"] in ("r3", "r4"):
+    if row["build"] in ("r3", "r4", "r5"):
         raw, stored = int(row["raw_bytes"]), int(row["payload_bytes"])
         if raw != admissions * GU or not 0 < stored < int(row["tier_mib"]) * MIB:
             raise ValueError("unexpected panel size")
-        if row["method"] in ("direct", "full") and raw != stored:
+        if row["method"] in ("direct", "full", "shared") and raw != stored:
             raise ValueError("unexpected size change in direct mode")
         if row["control_ms"]:
             if not 0 < float(row["control_ms"]) < math.inf or row["control_equal"] not in {"yes", "no"}:
@@ -172,6 +218,8 @@ def weight_bytes(row):
     base = int(row["baseline_jobs"]) * EXPERT
     test = (int(row["candidate_jobs"]) * EXPERT - int(row["gu_avoided"])
             + int(row["admission_reads"]) + int(row["down_extra"]))
+    if row["build"] == "r5":
+        test += int(row["spills"])*EXPERT + int(row["stage_reads"])
     return base, test
 
 
@@ -288,6 +336,16 @@ def check_pairs(rows):
                 raise ValueError(f"different free-running candidate: {name}")
 
 
+def check_shared_suite(rows):
+    """Verify one complete four-case desktop export including repeated controls."""
+    rows = list(rows)
+    if [r["prompt"] for r in rows] != list(PROMPTS[1:]):
+        raise ValueError("expected each built-in prompt once in desktop order")
+    if any(r["method"] != "shared" or not r["control_ms"] for r in rows):
+        raise ValueError("missing shared mode or repeat control")
+    return summarize(rows)
+
+
 def display(data, compare_budget=False):
     grouped = defaultdict(list)
     for row in data:
@@ -308,12 +366,16 @@ def display(data, compare_budget=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("measurements", nargs="*", type=Path, help="r3 or r4 measurements.txt files")
+    parser.add_argument("measurements", nargs="*", type=Path, help="r3, r4 or r5 series measurements.txt files")
     parser.add_argument("--compare-budget", action="store_true",
                         help="also compare matching expert budgets across desktop suites")
     parser.add_argument("--paired", action="store_true",
                         help="check paired r4 reference rows for a shared free-running candidate")
+    parser.add_argument("--shared-suite", action="store_true",
+                        help="require all four shared-slot questions and their repeated controls")
     args = parser.parse_args()
+    if args.shared_suite and (len(args.measurements) != 1 or args.paired or args.compare_budget):
+        parser.error("--shared-suite expects one shared-slot measurements.txt file")
     if args.paired and not args.measurements:
         parser.error("--paired expects r4 measurements.txt files")
     if args.measurements:
@@ -323,6 +385,8 @@ if __name__ == "__main__":
                 records = desktop_rows(f)
                 if args.paired:
                     check_pairs(records)
+                if args.shared_suite:
+                    check_shared_suite(records)
                 data.extend(records)
     else:
         with Path(__file__).with_name("rtx3060.csv").open(encoding="utf-8", newline="") as f:

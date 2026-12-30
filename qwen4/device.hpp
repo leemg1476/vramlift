@@ -33,5 +33,5 @@ struct Device {
     virtual void upload(size_t offset, const Byte* data, size_t length) = 0;
     virtual const float* evaluate(int type, const size_t* offsets, int count, const void* x) = 0;
 };
-std::unique_ptr<Device> make_device(size_t bytes);
+std::unique_ptr<Device> make_device(size_t bytes, bool share = false);
 } // namespace vramlift::q4

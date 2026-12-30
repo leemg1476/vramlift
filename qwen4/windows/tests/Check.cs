@@ -50,6 +50,20 @@ namespace VRAMLift {
                              .Replace("gu_avoided=500","gu_avoided=2228224").Replace("down_checked_rows=0 down_extra=-20",
                              "down_rows=4096 down_checked_rows=2048 down_extra=-589824");
             var hot = Result.Parse(Output,gpu,1,3,2);
+            string shared = gpu + "vramlift-test: mapped slot restore PASS fetched=2 untouched=6\r\n" +
+                "vramlift-bind: slots=4096 mapped=3000 limit=1792\r\n" +
+                "vramlift-shared: routes=960 native=952 spills=11 fetched=11 installed=2 mapped=3000 staging_reads=6815744\r\n";
+            var loan = Result.Parse(Output,shared,1,3,3);
+            Require(loan.Bytes == hot.Bytes + 15L*1703936 && loan.Spills == 11 && loan.Installs == 2);
+            var ext = Result.Row(1,2912,3,3,a,loan,loan,a);
+            Require(ext.EndsWith(" 11 2 3000 6815744 11"));
+            Require(ext.Split(' ').Length == (Result.Columns+Result.ExtraColumns).Split(' ').Length);
+            Require(Result.Compare(a,loan,loan).Contains("11"));
+            Reject(() => Result.Parse(Output,gpu,1,3,3));
+            Reject(() => Result.Parse(Output,shared.Replace("native=952","native=951"),1,3,3));
+            Reject(() => Result.Parse(Output,shared.Replace("fetched=11","fetched=10"),1,3,3));
+            Reject(() => Result.Parse(Output,shared.Replace("limit=1792","limit=1"),1,3,3));
+            Reject(() => Result.Parse(Output,shared.Replace("6815744","0"),1,3,3));
             Require(hot.DownRows == 4096 && hot.Fallback == 1 && hot.DownExtra == -589824);
             Reject(() => Result.Parse(Output,gpu.Replace("fallback=1","fallback=0"),1,3,2));
             Reject(() => Result.Parse(Output,gpu.Replace("rows=8192","rows=0"),1,3,2));

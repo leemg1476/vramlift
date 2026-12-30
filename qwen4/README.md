@@ -18,6 +18,51 @@ All 40 UD-IQ4_XS trunk layers use IQ4_XS gate/up and Q4_K down. [The sample mani
 
 Pass `--iq4-xs` to `samples.py` and after the sample directory to `vramlift_host`, `vramlift_cuda` and `vramlift_pool` to use this variant. Use different sample directories for the two variants.
 
+## Keep primary arithmetic with shared storage
+
+For an experimental single-request test, pass the same paths as in the full-model example below with these options.
+
+```text
+--shared-slots --slots 4352 --mib 2912 --control --workers 5 --max-new 512 --after 3 --context 2048 --prefill 128 --reserve-mib 1024
+```
+
+This implies `--repeatable --gpu-down --direct` and replaces the separate
+`--equal-iq4-budget` comparison. Both arms have the same 4,352 native slots.
+The cap allows at most 1,792 of those slots to hold CPU-routed panels. The
+GPU keeps a small directory and scratch space. Whole-process memory can differ.
+
+The opt-in `VRAMLIFT_QWEN4_SHARE=1` path has three constraints.
+
+1. Use the native IQ4_XS/Q4_K RAM arena, a fixed expert profile, one CUDA GPU
+   and single-token decode after prefill. Both arms enable
+   `STRATA_VERIFY_DEVICE_HITS=1` and `STRATA_ARENA_RELEASE=0`. No cross-request
+   reuse, elastic residency, route dropping or speculative decoding is supported.
+2. Keep Strata's primary assignment. Among slots with a mapped, pinned backup,
+   reuse the least visited. The [host selector](loan.hpp) sees prior routes only.
+   An admission changes GPU storage between tokens. It leaves the original model
+   files, host blobs, native residency table and selected experts intact.
+   Each loan lasts until the one-shot process exits.
+3. When a displaced GPU expert is requested, [fetch its original bytes](device.cu)
+   into the verifier's existing staging space before the native grouped operation.
+   This can cost throughput. Cross-check CPU route counts against the number of GPU
+   transfers. Count these reads and two extra staging reads per installed panel in
+   `host_expert_logical_bytes`. The CPU-only field omits them.
+
+To test the selection policy independently, run
+`c++ -O2 -std=c++17 tests/loan_stress.cpp -o loan_stress` and `./loan_stress` from
+the repository root. The test uses synthetic routes. Its transfer counts are not
+performance measurements.
+
+In shared mode the GPU recomputes the largest-magnitude SiLU product
+in each 256-element Q8_K block using a double-precision exponential rounded
+to float. The CPU compares the quantized block before accepting GPU down.
+If the blocks differ, the original CPU down kernel runs.
+
+The Qwen4 desktop version also checks the copy kernel on synthetic blobs before
+loading the model. See [Windows usage](windows/README.md) for the r4 split and
+r5 sharing controls. The [r4 data](../results/qwen4-35b-a3b/RTX3060-r4.md)
+describe the separate arena.
+
 ## What changes during decoding
 
 1. Strata handles its normal full-expert GPU hits. [The patch](strata.patch) intercepts eligible single-token CPU jobs after routing. It leaves multi-token work and unsupported formats on the original path.

@@ -3,6 +3,7 @@
 // device interface. This executable cannot report CUDA throughput.
 #include "cache.hpp"
 #include "device.hpp"
+#include "loan.hpp"
 #include "pack.hpp"
 #include <algorithm>
 #include <chrono>
@@ -144,7 +145,10 @@ struct Host final : Device {
     }
 };
 } // namespace
-std::unique_ptr<Device> make_device(size_t bytes) { return std::make_unique<Host>(bytes); }
+std::unique_ptr<Device> make_device(size_t bytes, bool share) {
+    if (share) throw std::logic_error("slot loans require a real GPU");
+    return std::make_unique<Host>(bytes);
+}
 } // namespace vramlift::q4
 
 namespace {
@@ -296,6 +300,23 @@ void check(const std::string& dir, int l, cpu::ExpertPool& pool, Cache& cache, P
     cache.prepare(l,unsupported,jobs,1,arithmetic);
     expect(!jobs[0].vl.ff, "unsupported format was modified");
 }
+
+void loan_test() {
+    LoanPool p;
+    Byte a[6]{};
+    p.init({{5,a,a+1},{7,a+2,a+3},{19,a+4,nullptr}});
+    p.visit(7);
+    auto first = p.take(457);
+    expect(first.key == 5 && first.slot == a && first.alias == a+1,"borrowed a hot or unmapped slot");
+    p.visit(5); p.visit(19); p.visit(453); p.visit(5);
+    auto last = p.take(452);
+    expect(last.key == 7 && p.left() == 0 && p.routes == 5 && p.native == 4 && p.spills == 2,
+           "loan accounting");
+    bool refused = false;
+    try { p.take(8); } catch (const std::logic_error&) { refused = true; }
+    expect(refused,"accepted an exhausted native cache");
+    std::cout << "PASS: loan eligibility, priority, transfer counts and exhaustion\n";
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -303,6 +324,8 @@ int main(int argc, char** argv) try {
     const bool iq4 = argc == 3 && std::string(argv[2]) == "--iq4-xs";
     expect(argc == 2 || iq4, "expected sample directory [--iq4-xs]");
     set_option("VRAMLIFT_QWEN4_GPU_DOWN","0");
+    set_option("VRAMLIFT_QWEN4_SHARE","0");
+    loan_test();
     set_option("VRAMLIFT_QWEN4_ACCOUNT", "0");
     set_option("VRAMLIFT_QWEN4_MIB", "0");
     expect(!reserve(), "extension is not opt-in");

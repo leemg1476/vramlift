@@ -71,6 +71,21 @@ def parse_run(stdout, stderr, *, patched, follow=False):
                 or stats["down_extra"] != (checked - used) * (IQ4_DOWN // 2048)):
             raise ValueError("inconsistent GPU down counters")
         result["gpu_down"] = dict(admitted_bytes=down, fallback_jobs=fallback, used_jobs=used // 2048)
+    if "vramlift-shared:" in stderr or "vramlift-bind:" in stderr:
+        bindings = re.findall(r"^vramlift-bind: slots=(\d+) mapped=(\d+) limit=(\d+)$", stderr, re.M)
+        sharing = re.findall(r"^vramlift-shared: routes=(\d+) native=(\d+) spills=(\d+) fetched=(\d+) "
+                             r"installed=(\d+) mapped=(\d+) staging_reads=(\d+)$", stderr, re.M)
+        if not full or len(sharing) != 1 or len(bindings) != 1 or not primary:
+            raise ValueError("missing shared-slot counters")
+        slots, eligible, capacity = map(int, bindings[0])
+        routes, native, spills, fetched, installed, mapped, stage = map(int, sharing[0])
+        if (routes != len(tokens)*320 or native+jobs != routes or spills != fetched or spills > native
+                or slots != result["primary_slots"] or mapped != eligible or not 0 < mapped <= slots
+                or not 0 < installed <= admitted <= capacity <= mapped or stage != 2*installed*IQ4_SLOT):
+            raise ValueError("invalid shared-slot traffic")
+        result["shared_slots"] = dict(spills=spills, installed=installed, staging_reads=stage,
+                                      mapped=mapped, capacity=capacity, original_fetch_bytes=spills*IQ4_SLOT)
+        result["host_expert_logical_bytes"] = result["cpu_expert_logical_bytes"] + spills*IQ4_SLOT + stage
     if follow:
         m = re.search(r"^follow\s+(\d+) of (\d+) emitted tokens differ from the argmax", stdout, re.M)
         if not m or int(m[2]) != len(tokens) or int(m[1]) > len(tokens):
@@ -159,12 +174,16 @@ def run(args, name, reference=None, *, slots=None):
         env.update(STRATA_REPEATABLE="1", STRATA_PREFILL_CPU_SHARE="0",
                    STRATA_SPEC_FIXED="1", STRATA_ADAPT_OVERLAP="0")
         cmd += ["--pcie-frac", "0"]
+    share = getattr(args, "shared_slots", False)
+    if share:
+        env.update(STRATA_VERIFY_DEVICE_HITS="1", STRATA_ARENA_RELEASE="0")
     env["VRAMLIFT_QWEN4_ACCOUNT"] = "1"
     if args.workers:
         cmd += ["--pool-workers", str(args.workers)]
     if not base:
         env.update(VRAMLIFT_QWEN4_DIRECT=str(int(args.direct)),
                    VRAMLIFT_QWEN4_GPU_DOWN=str(int(args.gpu_down)),
+                   VRAMLIFT_QWEN4_SHARE=str(int(share)),
                    VRAMLIFT_QWEN4_MIB=str(args.mib), VRAMLIFT_QWEN4_AFTER=str(args.after),
                    VRAMLIFT_QWEN4_CHECK=str(int(reference is not None)))
     if reference is not None:
@@ -186,6 +205,10 @@ def run(args, name, reference=None, *, slots=None):
         raise ValueError("instrumented Strata is missing CPU expert accounting")
     if not base:
         mode = re.search(r"^vramlift: q4_lite .* graph=(\d+) direct=(\d+)$", stderr, re.M)
+        if ("shared_slots" in data) != share:
+            raise ValueError("slot sharing does not match the requested mode")
+        if share and data["shared_slots"]["capacity"]*IQ4_SLOT > args.mib * (1 << 20):
+            raise ValueError("shared-slot limit exceeded")
         if ("gpu_down" in data) != args.gpu_down:
             raise ValueError("GPU down mode does not match the requested mode")
         if not mode or mode.groups() != ("1", str(int(args.direct))):
@@ -208,11 +231,17 @@ def main():
     p.add_argument("--direct", action="store_true", help="keep literal IQ4_XS panels for comparison")
     p.add_argument("--gpu-down", action="store_true",
                    help="also cache Q4_K down and validate Q8_K hidden activations (IQ4_XS, implies --direct)")
+    p.add_argument("--shared-slots", action="store_true",
+                   help="reuse low-use primary slots, keeping the same arithmetic assignment (IQ4_XS)")
     p.add_argument("--equal-iq4-budget", action="store_true",
                    help="also compare to Strata with the same expert cache bytes (IQ4_XS only)")
     p.add_argument("--timeout", type=int, default=900, help="maximum seconds per run including model load")
     p.add_argument("--t4-12g", action="store_true", help="reserve excess VRAM on an isolated 15,360 MiB T4")
     args = p.parse_args()
+    if args.shared_slots:
+        if args.equal_iq4_budget or not args.slots or args.mib * (1 << 20) > args.slots * IQ4_SLOT:
+            p.error("--shared-slots requires fixed --slots and --mib within them. Omit --equal-iq4-budget.")
+        args.gpu_down = args.repeatable = True
     if args.gpu_down:
         args.direct = True
     if args.slots is not None and not 1 <= args.slots <= 10240:
@@ -268,6 +297,7 @@ def benchmark(args, cap):
         "greedy_sequence_equal": candidate["ids"] == baseline["ids"],
         "decode_speed_ratio": candidate["tok_s"] / baseline["tok_s"],
     }
+    report["shared_slots_requested"] = getattr(args, "shared_slots", False)
     report["repeatable_requested"] = args.repeatable
     report["gpu_down_requested"] = getattr(args, "gpu_down", False)
     if args.control:
@@ -282,13 +312,17 @@ def benchmark(args, cap):
         new_rate = candidate[key] / len(candidate["ids"])
         report["cpu_expert_read_reduction"] = 1 - new_rate / base_rate
         print(f"CPU expert logical bytes/token {base_rate:.0f} -> {new_rate:.0f}")
+        if report["shared_slots_requested"]:
+            host = candidate["host_expert_logical_bytes"] / len(candidate["ids"])
+            report["host_expert_read_reduction"] = 1 - host / base_rate
+            print(f"Including restored experts and staging bytes/token {base_rate:.0f} -> {host:.0f}")
     if args.equal_iq4_budget:
         report["equal_iq4_budget"] = compare_budget(args, candidate)
     (args.output / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"Same-prefix argmax matches {checked['match_count']}/{n}")
     print(f"Greedy sequence identical {report['greedy_sequence_equal']}")
     print(f"Decode ratio {report['decode_speed_ratio']:.3f}x")
-    print("Counters cover CPU-routed experts only. No full-model RAM reduction is inferred.")
+    print("Counters cover routed experts. No full-model RAM reduction is inferred.")
 
 
 if __name__ == "__main__":

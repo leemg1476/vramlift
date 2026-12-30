@@ -63,7 +63,7 @@ namespace VRAMLift {
             Place(box, 22, y, 910, h);
         }
         Desktop() {
-            Text = "VRAMLift  ·  Qwen4-35B-A3B   /   CUDA graph r4   /   재현 모드";
+            Text = "VRAMLift  ·  Qwen4-35B-A3B   /   CUDA graph r5b   /   재현 모드";
             Font = new Font("Malgun Gothic", 10.25f);
             BackColor = Color.FromArgb(244, 248, 250);
             ForeColor = Ink;
@@ -90,7 +90,7 @@ namespace VRAMLift {
             control.CheckedChanged += delegate { compare.Text = Caption(); };
             Place(layout, 456, 81, 234, 29);
             layout.DropDownStyle = ComboBoxStyle.DropDownList;
-            layout.Items.AddRange(new object[] { "무손실 압축 · gate/up", "원본 · gate/up", "원본 · gate/up/down" });
+            layout.Items.AddRange(new object[] { "무손실 압축 · gate/up", "원본 · gate/up", "원본 · gate/up/down", "기본 슬롯 공유 · 실험" });
             layout.SelectedIndex = 2;
             Place(samples, 702, 79, 230, 29);
             samples.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -109,7 +109,7 @@ namespace VRAMLift {
             Number(length, "출력 토큰", 22, 1, 1024, 32, 512);
             Number(workers, "CPU 작업자", 148, 1, 64, 1, 5);
             Number(reserve, "여유 MiB", 274, 512, 4096, 128, 1024);
-            Number(tier, "추가 GPU MiB", 400, 2, 6144, 13, 2028);
+            Number(tier, "캐시 한도 MiB", 400, 2, 6144, 13, 2028);
             Number(after, "등록 기준 횟수", 526, 1, 100, 1, 3);
             Number(primary, "기본 GPU 슬롯", 652, 128, 4352, 8, 3104);
             ButtonAt(stop, "중지", 780, 212, 152, Color.FromArgb(120, 68, 58));
@@ -119,7 +119,7 @@ namespace VRAMLift {
             status.AutoEllipsis = true;
             Box(metrics, 348, 168, true);
             metrics.Font = new Font(Font.FontFamily, 9.5f);
-            Place(report, 22, 524, 910, 28, "생성 결과     ·     가중치 지표는 CPU가 담당한 전문가의 논리적 읽기량입니다.");
+            Place(report, 22, 524, 910, 28, "생성 결과     ·     가중치 지표는 호스트의 논리적 전문가 읽기량입니다. 공유 모드는 전송용 읽기도 포함합니다.");
             Box(answer, 554, 138, true);
             Place(budget, 22, 694, 438, 28, "같은 가중치 용량의 Strata도 비교 (+2회)");
             LabelAt("캐시 배정", 462, 695, 93);
@@ -143,7 +143,17 @@ namespace VRAMLift {
             primary.ValueChanged += edited;
             tier.ValueChanged += edited;
             placement.SelectedIndex = 3;
-            budget.Checked = true;
+            layout.SelectedIndexChanged += delegate {
+                bool share = layout.SelectedIndex == 3;
+                if (share) {
+                    placement.SelectedIndex = 0;
+                    primary.Value = 4352;
+                    tier.Value = 2912;  // at most 1,792 shared slots
+                } else placement.SelectedIndex = 3;
+                budget.Checked = !share;
+                AdaptLayout();
+            };
+            layout.SelectedIndex = 3;
             budget.CheckedChanged += delegate { compare.Text = Caption(); };
             compare.Text = Caption();
             LabelAt("실행별 토큰 ID와 로그는 앱 폴더 아래 runs에 저장됩니다. 기존 모델 파일은 읽기 전용입니다.", 22, 725, 910);
@@ -166,6 +176,11 @@ namespace VRAMLift {
             return suite.Checked ? "기본 질문 4개 비교    ·    총 " + (4*count) + "회 실행"
                                  : "Strata와 비교    ·    " + count + "회 실행";
         }
+        void AdaptLayout() {
+            bool share = layout.SelectedIndex == 3;
+            placement.Enabled = budget.Enabled = !busy && !share;
+            budget.Text = share ? "기본 슬롯 공유 · 추가 가중치 공간 0 MiB" : "같은 가중치 용량의 Strata도 비교 (+2회)";
+        }
         void SetBusy(bool value) {
             busy = value;
             suite.Enabled = control.Enabled = layout.Enabled = placement.Enabled = budget.Enabled = pick.Enabled = !value;
@@ -175,6 +190,7 @@ namespace VRAMLift {
             stop.Enabled = value && cancellation != null;
             question.ReadOnly = value || suite.Checked;
             foreach (var n in new[] { length, workers, reserve, tier, after, primary }) n.Enabled = !value;
+            AdaptLayout();
         }
         async void LoadModel(string root) {
             model = null;
@@ -208,6 +224,9 @@ namespace VRAMLift {
             Engine job = null;
             try {
                 int format = layout.SelectedIndex;
+                if (format == 3) table = Result.Columns + Result.ExtraColumns + "\r\n";
+                if (format == 3 && (budget.Checked || tier.Value*8 > primary.Value*13))
+                    throw new InvalidOperationException("공유 한도가 기본 슬롯 전체 용량보다 큽니다.");
                 if (benchmark && budget.Checked) Result.BudgetSlots((int)primary.Value, (int)tier.Value);
                 for (int i = 0; i < list.Length; ++i) {
                     cancellation.Token.ThrowIfCancellationRequested();

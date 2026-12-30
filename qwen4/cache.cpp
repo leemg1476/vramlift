@@ -332,13 +332,15 @@ class Tier final : public Cache {
 
 public:
     explicit Tier(int budget)
-        : gpu(make_device(size_t(budget)*mib)),
+        : gpu(make_device(size_t(budget)*mib, setting("VRAMLIFT_QWEN4_SHARE",0,0,1) != 0)),
           host_budget(size_t(setting("VRAMLIFT_QWEN4_DOWN_MIB", budget/2, 0, 16384))*mib),
           threshold(setting("VRAMLIFT_QWEN4_AFTER", 3, 1, 1000000)),
           max_active(setting("VRAMLIFT_QWEN4_MAX_ACTIVE", 64, 0, hidden)),
           verify(setting("VRAMLIFT_QWEN4_CHECK", 0, 0, 1)),
           synchronous(setting("VRAMLIFT_QWEN4_SYNC", 0, 0, 1)) {
         gpu_down = setting("VRAMLIFT_QWEN4_GPU_DOWN",0,0,1);
+        if (!gpu_down && setting("VRAMLIFT_QWEN4_SHARE",0,0,1))
+            throw std::invalid_argument("slot sharing requires GPU down");
         if (gpu_down) {
             if (!setting("VRAMLIFT_QWEN4_DIRECT",0,0,1))
                 throw std::invalid_argument("GPU down requires direct IQ4_XS panels");

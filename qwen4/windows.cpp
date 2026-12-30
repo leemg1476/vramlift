@@ -44,7 +44,7 @@ extern "C" __declspec(dllexport) int __cdecl vl_generate(
         const wchar_t* pack, const wchar_t* trunk, const wchar_t* ple,
         const wchar_t* profile, int mode, int tokens, int workers,
         int reserve_mib, int tier_mib, int after, int primary, int direct) {
-    if (mode < 0 || mode > 3 || primary < 0 || primary > 10240 || (direct < 0 || direct > 2) || tokens < 1 || tokens > 1024 ||
+    if (mode < 0 || mode > 3 || primary < 0 || primary > 10240 || (direct < 0 || direct > 3) || tokens < 1 || tokens > 1024 ||
         workers < 1 || workers > 64 || reserve_mib < 512 || reserve_mib > 4096 ||
         tier_mib < 2 || tier_mib > 6144 || after < 1 || after > 100) return 10;
     // The secure CRT variant denies concurrent readers. Exclusive creation
@@ -62,7 +62,7 @@ extern "C" __declspec(dllexport) int __cdecl vl_generate(
         check(cudaMemGetInfo(&free_vram, &total_vram));
         std::fprintf(stderr, "GPU: %s (sm_%d%d) free %zu / %zu MiB\n",
                      gpu.name, gpu.major, gpu.minor, free_vram >> 20, total_vram >> 20);
-        const int extra = mode == 0 ? 0 : tier_mib;
+        const int extra = mode == 0 || direct == 3 ? 0 : tier_mib;
         if (free_vram < (size_t(reserve_mib + extra + 2048) << 20))
             throw std::runtime_error("Insufficient free VRAM");
         // 1.625 MiB per IQ4_XS/Q4_K expert plus a conservative allowance
@@ -71,7 +71,8 @@ extern "C" __declspec(dllexport) int __cdecl vl_generate(
             throw std::runtime_error("Insufficient free VRAM for fixed expert slots. Reduce the slot count.");
         std::fprintf(stderr,"vramlift-config: primary=%d tier_mib=%d mode=%d direct=%d workers=%d\n",
                      primary,tier_mib,mode,direct,workers);
-        if (mode != 0) vramlift::q4::graph_check(direct != 0, direct == 2);
+        if (mode != 0 && direct == 3) vramlift::q4::check_spill();
+        if (mode != 0) vramlift::q4::graph_check(direct != 0, direct >= 2);
         // Pin the arithmetic placement in *both* arms. A timing-driven
         // split can give different greedy outputs even with the tier off.
         setting("STRATA_REPEATABLE", 1);
@@ -80,7 +81,12 @@ extern "C" __declspec(dllexport) int __cdecl vl_generate(
         setting("STRATA_SPEC_FIXED", 1);
         setting("STRATA_Q4_OPT", 1);
         setting("VRAMLIFT_QWEN4_DIRECT", direct != 0);
-        setting("VRAMLIFT_QWEN4_GPU_DOWN", direct == 2);
+        setting("VRAMLIFT_QWEN4_GPU_DOWN", direct >= 2);
+        setting("VRAMLIFT_QWEN4_SHARE", direct == 3 && mode != 0);
+        if (direct == 3) {
+            setting("STRATA_VERIFY_DEVICE_HITS", 1);
+            setting("STRATA_ARENA_RELEASE", 0);
+        }
         setting("VRAMLIFT_QWEN4_ACCOUNT", 1);
         setting("VRAMLIFT_QWEN4_MIB", mode == 0 ? 0 : tier_mib);
         setting("VRAMLIFT_QWEN4_AFTER", after);

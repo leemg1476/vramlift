@@ -16,7 +16,7 @@ INPUTS = {
     "src/core/expert_source.cpp": "cc0f71fa03dc22844533a91b31e6b20ebe97aa0b3d7f4a9787d3daa5fe9397f9",
     "src/program/generate.cpp": "c8f2e465f72cfd75a405b4aa752df497fb9344544092dc044c2ae31f6a43ab18",
 }
-HEADERS = "job.hpp dot.cuh pack.hpp device.hpp graph.hpp graph_check.hpp device.cuh down.hpp cache.hpp hook.hpp".split()
+HEADERS = "job.hpp loan.hpp dot.cuh pack.hpp device.hpp graph.hpp graph_check.hpp device.cuh down.hpp cache.hpp hook.hpp".split()
 SOURCES = "cache.cpp device.cu down.cpp strata.cmake parity.cpp integration.cpp windows.cpp".split()
 
 

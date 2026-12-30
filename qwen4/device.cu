@@ -41,6 +41,7 @@ struct ContextGPU {
     int layer;
     float* gu;
     Q8* quant;
+    const Tag* placements;
 };
 
 __device__ __forceinline__ Tag route(ContextGPU ctx, int slot) {
@@ -54,6 +55,7 @@ __device__ __forceinline__ Tag route(ContextGPU ctx, int slot) {
 __global__ void prepare_input(ContextGPU ctx, const float* x) {
     const int t = int(threadIdx.x), b = t/32, lane = t%32;
     const Tag tag = lane < 8 ? route(ctx,lane) : 0;
+    if (ctx.placements && t < 8) ctx.frame->id[t] = ctx.ids[t];
     if (!__any_sync(0xffffffffu, tag != 0)) return;
     if (t < 8) {
         ctx.frame->tag[t] = tag;
@@ -153,11 +155,17 @@ __device__ __forceinline__ float direct_iq4(const Byte* panel, int r, int lane, 
     return total;
 }
 
+__device__ __forceinline__ const Byte* panel_for(ContextGPU ctx, int slot, Tag tag) {
+    if (ctx.placements)
+        return reinterpret_cast<const Byte*>(ctx.placements[ctx.layer*graph_experts+ctx.ids[slot]]);
+    return ctx.arena + ((tag & offset_mask)-1);
+}
+
 __global__ void routed_rows(ContextGPU ctx) {
     const int slot = int(blockIdx.y);
     const Tag tag = route(ctx,slot);
     if (!tag) return; // block-uniform
-    const Byte* panel = ctx.arena + ((tag & offset_mask)-1);
+    const Byte* panel = panel_for(ctx,slot,tag);
     const int t = int(threadIdx.x), r = (int(blockIdx.x)*threads + t)/8, lane = t%8;
     const int type = int((tag >> 40) & 255);
     if (tag & direct_bit) {
@@ -217,6 +225,20 @@ __global__ void quantize_hidden(ContextGPU ctx) {
             first = i;
         }
     }
+    // A one-ulp change in the largest SiLU product can change every
+    // dequantized value in its Q8_K block. Re-evaluate just that product
+    // with double exp rounded to float, then preserve the CPU's FP32 order.
+    // The host still checks the complete quantized block before using down.
+    if (ctx.placements && first < 256) {
+        if (!lane) {
+            const int pos = b*256 + first;
+            const float g = gu[pos];
+            const float ex = __double2float_rn(exp(-double(g)));
+            signed_max = __fmul_rn(__fdiv_rn(g,__fadd_rn(1.f,ex)),gu[hidden+pos]);
+        }
+        signed_max = __shfl_sync(0xffffffffu,signed_max,0);
+        if (lane == first%32) v[first/32] = signed_max;
+    }
     const float scale = first < 256 ? __fdiv_rn(-127.f,signed_max) : 0.f;
     if (!lane) mirror.d = q.d = first < 256 ? __fdiv_rn(1.f,scale) : 0.f;
     #pragma unroll
@@ -242,7 +264,7 @@ __global__ void routed_down(ContextGPU ctx) {
     if (!(tag & full_bit)) return;
     const int t = int(threadIdx.x), lane = t%8, start = int(blockIdx.x)*(threads/8);
     const int r = start + t/8;
-    const Byte* panel = ctx.arena + ((tag & offset_mask)-1) + direct_gu_bytes;
+    const Byte* panel = panel_for(ctx,slot,tag) + direct_gu_bytes;
     const Q8* x = ctx.quant + slot*(hidden/256);
     float sum = 0, bias = 0;
     #pragma unroll
@@ -271,6 +293,29 @@ __global__ void routed_down(ContextGPU ctx) {
     __syncthreads();
     if (t < threads/8)
         ctx.frame->down[slot*width+start+t] = result[t];
+}
+
+// Native hits still go through Strata's original grouped CUDA path.
+// For a loaned slot, fetch the original blob *once* into its existing unused
+// PCIe scratch. The GPU plan gives group -> first route -> expert. This kernel
+// precedes grouped() on the same stream. No access to the CPU pool here.
+__global__ void fetch_loaned(const Tag* locations, const int32_t* ids,
+                             const int32_t* counts, const int32_t* start, const int32_t* dst,
+                             Tag* ptr, Byte* stage, Tag* moved) {
+    const int g = int(blockIdx.y);
+    if (g >= counts[0]) return;
+    const int e = ids[dst[start[g]]];
+    const Tag raw = locations[e];
+    if (!raw) return;
+    const uint4* from = reinterpret_cast<const uint4*>(raw);
+    uint4* to = reinterpret_cast<uint4*>(stage+g*full_bytes);
+    for (int i = int(blockIdx.x*blockDim.x+threadIdx.x); i < int(full_bytes/16);
+         i += int(blockDim.x*gridDim.x))
+        to[i] = from[i];
+    if (!threadIdx.x && !blockIdx.x) {
+        ptr[g] = reinterpret_cast<Tag>(to);
+        atomicAdd(moved,1ull);
+    }
 }
 
 struct Delivery {
@@ -305,6 +350,38 @@ struct CudaDevice final : Device {
     bool ready = false, full = false;
     unsigned long long windows = 0, pushes = 0;
 
+    bool share = false, bound = false, counted = false;
+    int seen = 0;
+    Tag *locations = nullptr, *moved = nullptr;
+    std::vector<Tag> host_ptr;
+    std::unique_ptr<LoanPool> pool;
+    size_t eligible = 0;
+    void bind(const std::vector<LoanSlot>& slots) {
+        if (!share || !full || !frames || bound || windows)
+            throw std::runtime_error("incompatible decode for shared slots");
+        pool = std::make_unique<LoanPool>();
+        pool->init(slots);
+        eligible = pool->left();
+        if (eligible*full_bytes < usable) usable = eligible*full_bytes;
+        bound = true;
+        std::fprintf(stderr,"vramlift-bind: slots=%zu mapped=%zu limit=%zu\n",
+                     slots.size(),eligible,usable/full_bytes);
+    }
+
+    // Read only the preceding graph's private mailbox, after verification
+    // has finished. Count traffic separately from admission and audit reads.
+    void tally() {
+        if (!counted) return;
+        for (int l = 0; l < graph_layers; ++l)
+            for (int j = 0; j < 8; ++j) {
+                int id = frames[l].id[j];
+                if (id < 0 || id >= graph_experts)
+                    throw std::runtime_error("missing route in shared cache");
+                pool->visit(l*graph_experts+id);
+            }
+        counted = false;
+    }
+
     void enable_full() override {
         if (frames) throw std::logic_error("enable full panels before graph attachment");
         full = true;
@@ -321,6 +398,10 @@ struct CudaDevice final : Device {
         require(cudaFuncGetAttributes(&a,prepare_input));
         require(cudaFuncGetAttributes(&a,routed_rows));
         require(cudaFuncGetAttributes(&a,layout_iq4));
+        if (share) {
+            require(cudaFuncGetAttributes(&a,fetch_loaned));
+            require(cudaMemsetAsync(locations,0,directory_bytes+sizeof(Tag),stream));
+        }
         if (full) {
             require(cudaFuncGetAttributes(&a,quantize_hidden));
             require(cudaFuncGetAttributes(&a,routed_down));
@@ -334,7 +415,7 @@ struct CudaDevice final : Device {
     void capture(int layer, const float* x, const int32_t* ids, cudaStream_t cs) {
         if (layer < 0 || layer >= graph_layers) return;
         ContextGPU ctx{directory, arena, tables, input, mapped + layer, ids, layer,
-                       output, reinterpret_cast<Q8*>(output+8*rows)};
+                       output, reinterpret_cast<Q8*>(output+8*rows),locations};
         prepare_input<<<1,256,0,cs>>>(ctx,x);
         routed_rows<<<dim3(rows*8/threads,8),threads,0,cs>>>(ctx);
         if (full) {
@@ -355,6 +436,14 @@ struct CudaDevice final : Device {
 
     void begin(int tokens) {
         ready = false;
+        if (share) {
+            if (tokens != 1 || !bound || seen != graph_layers)
+                throw std::runtime_error("slot sharing requires a full single-token CUDA graph");
+            tally();
+            for (int i = 0; i < graph_layers; ++i)
+                for (int& id : frames[i].id) id = -1;
+            counted = true;
+        }
         if (tokens != 1) return;
         for (int i = 0; i < graph_layers; ++i)
             std::memset(frames[i].tag,0,sizeof(frames[i].tag));
@@ -362,13 +451,24 @@ struct CudaDevice final : Device {
             // Only here, between windows, may we block on the upload stream.
             // The graph never sees a key until the last byte is resident.
             for (const auto& p : deliveries) {
-                upload(p.offset,p.bytes.data(),p.bytes.size());
+                Byte* target = share ? nullptr : arena + p.offset;
+                if (share) {
+                    if (p.bytes.size() != full_bytes || host_ptr[p.key])
+                        throw std::runtime_error("duplicate or partial shared panel");
+                    const auto src = pool->take(p.key);
+                    target = src.slot;
+                    host_ptr[p.key] = reinterpret_cast<Tag>(target);
+                    host_ptr[src.key] = reinterpret_cast<Tag>(src.alias);
+                }
+                transfer(target,p.bytes.data(),p.bytes.size());
                 if (p.tag & direct_bit) {
-                    layout_iq4<<<rows/tile_rows,256,0,stream>>>(arena + p.offset);
+                    layout_iq4<<<rows/tile_rows,256,0,stream>>>(target);
                     require(cudaGetLastError());
                 }
                 shadow[p.key] = p.tag;
             }
+            if (share)
+                require(cudaMemcpyAsync(locations,host_ptr.data(),directory_bytes,cudaMemcpyHostToDevice,stream));
             require(cudaMemcpyAsync(directory,shadow,directory_bytes,cudaMemcpyHostToDevice,stream));
             require(cudaStreamSynchronize(stream));
             pushes += deliveries.size();
@@ -413,7 +513,8 @@ struct CudaDevice final : Device {
         return {};
     }
 
-    void init(size_t bytes) {
+    void init(size_t bytes, bool shared_slots) {
+        share = shared_slots;
         if (bytes < reserved + upload_size) throw std::invalid_argument("arena too small");
         require(cudaGetDevice(&device));
         int least = 0, highest = 0;
@@ -421,13 +522,25 @@ struct CudaDevice final : Device {
         require(cudaStreamCreateWithPriority(&stream, cudaStreamNonBlocking, highest));
         // Allocate before Strata sizes its normal cache. No device allocations,
         // pageable transfers or default-stream waits during the layer callback.
-        require(cudaMalloc(reinterpret_cast<void**>(&arena), bytes));
+        const size_t footprint = share ? reserved+directory_bytes+sizeof(Tag) : bytes;
+        require(cudaMalloc(reinterpret_cast<void**>(&arena), footprint));
         require(cudaMallocHost(reinterpret_cast<void**>(&stage), output_size + input_size + upload_size));
-        usable = bytes - reserved;
-        directory = reinterpret_cast<Tag*>(arena + usable);
-        tables = reinterpret_cast<Table*>(arena + usable + directory_bytes);
+        usable = share ? bytes/full_bytes*full_bytes : bytes - reserved;
+        directory = reinterpret_cast<Tag*>(arena + (share ? 0 : usable));
+        if (share) {
+            host_ptr.resize(directory_size,0);
+            locations = reinterpret_cast<Tag*>(arena+reserved);
+            moved = locations+directory_size;
+        }
+        // Shared capacity belongs to the existing Strata slots, not this
+        // allocation. All CUDA working buffers follow the directory.
+        tables = reinterpret_cast<Table*>(directory + directory_size);
         input = reinterpret_cast<Q8*>(tables + 3);
         output = reinterpret_cast<float*>(reinterpret_cast<Byte*>(input) + input_size);
+        const auto end = reinterpret_cast<const Byte*>(output) + output_size + quant_size;
+        const auto work_end = share ? arena + reserved : arena + footprint;
+        if (end > work_end || (share && reinterpret_cast<const Byte*>(moved+1) != arena + footprint))
+            throw std::logic_error("CUDA workspace layout exceeds allocation");
         const Table h[] = {Model(IQ4).decode, Model(Q4).decode, Model(Q5).decode};
         require(cudaMemcpy(tables, h, sizeof(h), cudaMemcpyHostToDevice));
         // Resolve modules before entering the graph/host handshake.
@@ -448,16 +561,21 @@ struct CudaDevice final : Device {
     void upload(size_t offset, const Byte* data, size_t length) override {
         if (length > upload_size || offset > usable || length > usable-offset)
             throw std::out_of_range("panel upload outside arena");
+        if (share) throw std::logic_error("standalone upload on shared device");
+        transfer(arena+offset,data,length);
+    }
+
+    void transfer(Byte* target, const Byte* data, size_t length) {
         check_device();
         Byte* pinned = stage + output_size + input_size;
         std::memcpy(pinned, data, length);
-        require(cudaMemcpyAsync(arena + offset, pinned, length, cudaMemcpyHostToDevice, stream));
+        require(cudaMemcpyAsync(target, pinned, length, cudaMemcpyHostToDevice, stream));
         require(cudaStreamSynchronize(stream));
     }
 
     const float* evaluate(int type, const size_t* offsets, int count, const void* x) override {
         check_device();
-        if (count < 1 || count > 8 || (type != IQ4 && type != Q4 && type != Q5))
+        if (share || count < 1 || count > 8 || (type != IQ4 && type != Q4 && type != Q5))
             throw std::invalid_argument("invalid GPU batch");
         Batch batch{};
         for (int i = 0; i < count; ++i) {
@@ -484,6 +602,18 @@ struct CudaDevice final : Device {
         int previous = -1;
         if (cudaGetDevice(&previous) != cudaSuccess) return;
         if (previous != device && cudaSetDevice(device) != cudaSuccess) return;
+        if (share && bound) {
+            try {
+                tally();
+                Tag fetched = 0;
+                require(cudaMemcpy(&fetched,moved,sizeof(Tag),cudaMemcpyDeviceToHost));
+                std::fprintf(stderr, "vramlift-shared: routes=%llu native=%llu spills=%llu fetched=%llu installed=%llu mapped=%zu staging_reads=%llu\n",
+                    (Tag)pool->routes,(Tag)pool->native,(Tag)pool->spills,fetched,pushes,eligible,
+                    pushes*full_bytes*2);
+            } catch (...) {
+                std::fprintf(stderr,"vramlift-shared: incomplete\n");
+            }
+        }
         if (stream) cudaStreamDestroy(stream);
         if (shadow) cudaFreeHost(shadow);
         if (frames) cudaFreeHost(frames);
@@ -502,9 +632,94 @@ void graph_begin(int tokens) {
     if (active) active->begin(tokens);
 }
 
-std::unique_ptr<Device> make_device(size_t bytes) {
+// Check a mixed plan with non-identity route order and both native groups
+// and restored groups before loading a user model. No model data is used.
+void check_spill() {
+    // Construct the actual shared backend, including the lookup tables,
+    // before claiming that mapped slot restoration is operational.
+    {
+        auto probe = make_device(size_t(2912)<<20,true);
+        probe->enable_full();
+        if (!probe->attach() || !graph_sharing() || probe->capacity() != 1792*full_bytes)
+            throw std::runtime_error("shared workspace initialization failed");
+        std::fprintf(stderr,"vramlift-test: shared workspace PASS slots=1792 bytes=%zu\n",
+                     reserved+directory_bytes+sizeof(Tag));
+    }
+    struct Raw {
+        Byte* host = nullptr;
+        Byte* device = nullptr;
+        ~Raw() {
+            if (device) cudaFree(device);
+            if (host) cudaFreeHost(host);
+        }
+    } raw;
+    struct Plan {
+        int32_t ids[8], count[4], start[9], dst[8];
+        Tag ptr[8], moved, locations[256];
+    } p{};
+    constexpr size_t data_bytes = full_bytes*8;
+    require(cudaHostAlloc(reinterpret_cast<void**>(&raw.host),full_bytes*2,cudaHostAllocMapped));
+    require(cudaMalloc(reinterpret_cast<void**>(&raw.device),data_bytes+sizeof(Plan)));
+    Byte* alias = nullptr;
+    require(cudaHostGetDevicePointer(reinterpret_cast<void**>(&alias),raw.host,0));
+    for (size_t i = 0; i < full_bytes*2; ++i) raw.host[i] = Byte((i*17u) ^ (i>>13));
+    p.count[0] = 4;
+    for (int i = 0; i < 8; ++i) {
+        p.ptr[i] = i+1;
+        p.start[i] = i;
+        p.ids[i] = 251-i;
+        p.dst[i] = 7-i;
+    }
+    p.locations[244] = reinterpret_cast<Tag>(alias+full_bytes);
+    p.locations[247] = reinterpret_cast<Tag>(alias);
+    auto* plan = reinterpret_cast<Plan*>(raw.device+data_bytes);
+    require(cudaMemset(raw.device,0,data_bytes));
+    require(cudaMemcpy(plan,&p,sizeof(p),cudaMemcpyHostToDevice));
+    fetch_loaned<<<dim3(48,8),256>>>(plan->locations,plan->ids,plan->count,plan->start,
+        plan->dst,plan->ptr,raw.device,&plan->moved);
+    require(cudaGetLastError());
+    require(cudaMemcpy(&p,plan,sizeof(p),cudaMemcpyDeviceToHost));
+    if (p.moved != 2) throw std::runtime_error("native restore counter mismatch");
+    std::vector<Byte> captured(full_bytes);
+    for (int i = 0; i < 8; ++i) {
+        const Byte* group = raw.device+size_t(i)*full_bytes;
+        const bool fetched = i == 0 || i == 3;
+        const Tag address = fetched ? reinterpret_cast<Tag>(group) : Tag(i+1);
+        if (p.ptr[i] != address) throw std::runtime_error("native group address mismatch");
+        require(cudaMemcpy(captured.data(),group,full_bytes,cudaMemcpyDeviceToHost));
+        if (fetched) {
+            if (std::memcmp(captured.data(),raw.host+(i ? 0 : full_bytes),full_bytes))
+                throw std::runtime_error("native restore content mismatch");
+        } else {
+            for (auto value : captured) if (value) throw std::runtime_error("native restore overrun");
+        }
+    }
+    std::fprintf(stderr,"vramlift-test: mapped slot restore PASS fetched=2 untouched=6\n");
+}
+
+bool graph_sharing() { return active && active->share; }
+
+void graph_bind(const std::vector<LoanSlot>& slots) {
+    if (graph_sharing()) active->bind(slots);
+}
+
+void graph_spill(int layer, const int32_t* ids, const int32_t* counts,
+                 const int32_t* start, const int32_t* dst, const Tag* ptr,
+                 uint8_t* stage, int nslots, void* stream) {
+    if (!graph_sharing()) return;
+    if (!stage || nslots < 8 || layer < 0 || layer >= graph_layers)
+        throw std::runtime_error("no native staging space");
+    if (layer == 0) active->seen = 0;
+    if (active->seen != layer) throw std::runtime_error("expected sequential MoE layers");
+    ++active->seen;
+    fetch_loaned<<<dim3(48,8),256,0,static_cast<cudaStream_t>(stream)>>>(
+        active->locations + layer*graph_experts,ids,counts,start,dst,
+        const_cast<Tag*>(ptr),stage,active->moved);
+}
+
+std::unique_ptr<Device> make_device(size_t bytes, bool share) {
     auto dev = std::make_unique<CudaDevice>();
-    dev->init(bytes);
+    dev->init(bytes,share);
     return dev;
 }
 } // namespace vramlift::q4

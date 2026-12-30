@@ -12,7 +12,7 @@ namespace VRAMLift {
         public double Milliseconds;
         public long Jobs, Bytes, Hits, Checks, Mismatches, Admitted, CheckedRows, Slots, Avoided, Copies, DownExtra;
         public bool Enabled;
-        public long Raw, Payload, DownRows, Fallback;
+        public long Raw, Payload, DownRows, Fallback, Spills, Installs, Mapped, StageReads;
         public int FirstDiff, LiveMisses;
         public int LiveCount { get { return EndAt == 0 ? Ids.Length : EndAt; } }
         public int EndAt {
@@ -62,7 +62,7 @@ namespace VRAMLift {
             var stats = Regex.Matches(stderr, @"^vramlift: candidates=\d+.*$", RegexOptions.Multiline);
             if (stats.Count != (mode == 0 ? 0 : 1)) throw new InvalidDataException("VRAMLift 활성화 상태가 예상과 다릅니다.");
             if (mode != 0) {
-                int literal = direct == 2 ? 1 : direct;
+                int literal = direct >= 2 ? 1 : direct;
                 Require(stderr, @"^vramlift-test: GPU vs AVX2 PASS rows=4096 misses=2 direct=" + literal + "$", "GPU 준비 검사");
                 Require(stderr, @"^vramlift: q4_lite .* graph=1 direct=" + literal + "$", "CUDA graph");
                 var counters = new Dictionary<string, long>();
@@ -84,7 +84,7 @@ namespace VRAMLift {
                 r.Avoided = counters["gu_avoided"];
                 r.Copies = counters["admission_reads"];
                 r.DownExtra = counters["down_extra"];
-                if (direct == 2) {
+                if (direct >= 2) {
                     Require(stderr, @"^vramlift-test: GPU down vs AVX2 PASS rows=8192$", "GPU down 준비 검사");
                     var full = Require(stderr, @"^vramlift-full: admitted=(\d+) down_bytes=(\d+) fallback=(\d+)$", "GPU down");
                     r.DownRows = counters["down_rows"];
@@ -97,6 +97,22 @@ namespace VRAMLift {
                         r.DownExtra != (r.CheckedRows-r.DownRows)*288 ||
                         (mode == 2 && r.DownRows != r.CheckedRows))
                         throw new InvalidDataException("GPU down 검산 또는 읽기량 불일치");
+                }
+                if (direct == 3) {
+                    Require(stderr, @"^vramlift-test: mapped slot restore PASS fetched=2 untouched=6$", "원본 전문가 복원");
+                    var share = Require(stderr, @"^vramlift-shared: routes=(\d+) native=(\d+) spills=(\d+) fetched=(\d+) installed=(\d+) mapped=(\d+) staging_reads=(\d+)$", "공유 슬롯 계측");
+                    var bind = Require(stderr, @"^vramlift-bind: slots=(\d+) mapped=(\d+) limit=(\d+)$", "공유 슬롯 초기화");
+                    r.Spills = Number(share,3);
+                    r.Installs = Number(share,5);
+                    r.Mapped = Number(share,6);
+                    r.StageReads = Number(share,7);
+                    if (Number(share,1) != 320L*r.Ids.Length || Number(share,2)+r.Jobs != Number(share,1) ||
+                        Number(share,4) != r.Spills || r.Spills > Number(share,2) ||
+                        Number(bind,1) != r.Slots || Number(bind,2) != r.Mapped ||
+                        r.Mapped > r.Slots || r.Admitted > Number(bind,3) || Number(bind,3) > r.Mapped ||
+                        r.Installs > r.Admitted || r.StageReads != r.Installs*3407872L)
+                        throw new InvalidDataException("공유 슬롯 또는 복사 횟수 검산 실패");
+                    r.Bytes = checked(r.Bytes + r.Spills*1703936L + r.StageReads);
                 }
                 r.Enabled = r.Hits > 0;
                 r.Bytes = checked(r.Bytes + counters["admission_reads"] - counters["gu_avoided"] + counters["down_extra"]);
@@ -124,6 +140,7 @@ namespace VRAMLift {
             return r;
         }
         internal const string Columns = "case tokens slots tier after direct base_ms test_ms base_jobs test_jobs hits admitted avoided copied down checks matches seq raw payload repeat_ms repeat_seq ref_slots down_rows down_checks fallback audit_down audit_fallback ref_end test_end first_diff live_matches";
+        internal const string ExtraColumns = " spills installed mapped stage_reads audit_spills";
         internal static string Row(int id, int tier, int after, int direct, Result a, Result b, Result audit, Result repeat) {
             var ci = CultureInfo.InvariantCulture;
             return String.Join(" ", new object[] {
@@ -134,7 +151,8 @@ namespace VRAMLift {
                 repeat == null ? "-" : (a.Ids.SequenceEqual(repeat.Ids) && a.Jobs == repeat.Jobs ? "1" : "0"),
                 a.Slots, b.DownRows, b.CheckedRows, b.Fallback, audit.DownRows, audit.Fallback, a.EndAt, b.EndAt,
                 audit.FirstDiff, a.LiveCount - audit.LiveMisses
-            });
+            }) + (direct == 3 ? String.Join(" ", new object[] {
+                "", b.Spills, b.Installs, b.Mapped, b.StageReads, audit.Spills }) : "");
         }
         internal static string Control(Result a, Result again) {
             if (a.Slots != again.Slots || a.Ids.Length != again.Ids.Length || again.Enabled || a.Enabled)
@@ -155,12 +173,15 @@ namespace VRAMLift {
                 "기본 슬롯 {9:N0} → {14:N0}    GPU down {15:N0}건    CPU 복귀 {16:N0}건    첫 종료 위치 {17}/{18} (0은 미도달)\r\n" +
                 "첫 종료까지 {19}/{20}    첫 불일치 {21} (0은 없음)\r\n" +
                 "동일 입력 일치  {0}/{1} ({2:F3}%)     생성열  {3}     속도  {4:F3}배\r\n" +
-                "CPU 전문가 가중치  {5:F2} → {6:F2} MiB/토큰   ({7:F2}% 절감)     GPU 대조  {8:N0}회\r\n" +
+                "호스트 전문가 가중치  {5:F2} → {6:F2} MiB/토큰   ({7:F2}% 절감)     GPU 대조  {8:N0}회\r\n" +
                 "등록 {10:N0}개    읽기 생략 {11:N0} B    등록 읽기 {12:N0} B    down 증감 {13:N0} B",
                 a.Ids.Length - audit.Mismatches, a.Ids.Length, 100.0 * (a.Ids.Length - audit.Mismatches) / a.Ids.Length,
                 a.Ids.SequenceEqual(b.Ids) ? "같음" : "다름", b.Speed / a.Speed, a.MiB, b.MiB,
                 (1 - b.MiB / a.MiB) * 100, audit.Checks, a.Slots, b.Admitted, b.Avoided, b.Copies, b.DownExtra,
-                b.Slots, b.DownRows / 2048, b.Fallback, a.EndAt, b.EndAt, a.LiveCount - audit.LiveMisses, a.LiveCount, audit.FirstDiff);
+                b.Slots, b.DownRows / 2048, b.Fallback, a.EndAt, b.EndAt, a.LiveCount - audit.LiveMisses, a.LiveCount, audit.FirstDiff) +
+                (b.Mapped == 0 ? "" : String.Format(CultureInfo.InvariantCulture,
+                 "\r\n공유 슬롯 {0:N0}/{1:N0}개    원본 재전송 {2:N0}건    준비 버퍼 읽기 {3:N0} B 포함",
+                 b.Installs, b.Mapped, b.Spills, b.StageReads));
         }
     }
 }

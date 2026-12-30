@@ -1,3 +1,11 @@
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -1456,3 +1456,5 @@
+ if(STRATA_BUILD_DSV41 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/dsv41/CMakeLists.txt")
+   add_subdirectory(src/dsv41 dsv41)
+ endif()
++
++include(src/vramlift_q4/strata.cmake)
 --- a/engine/include/strata/kernels/cpu/pool.hpp
 +++ b/engine/include/strata/kernels/cpu/pool.hpp
 @@ -26,6 +26,7 @@
@@ -100,7 +108,17 @@
  #if defined(STRATA_USE_HIP)
              if (g_doorbell_store && !dev_pcie)   // #649 A/B: the step's ring stored, not incremented over PCIe
                  doorbell_publish_value(xm, ids_ + tb * K, w_ + tb * K, (int64_t) n * N, (int64_t) n * K, m_x_ + tb * N,
-@@ -6758,6 +6763,7 @@
+@@ -5238,6 +5243,9 @@
+             stamp(l, 20, grp);
+         } else if (dev_hits) {
+             strata::dispatch::note("experts layer: partial residency, device_hits_plan (--pcie-frac 0: no flagA/flagB spins, no PCIe staging)");
++            if (T == 1 && n == 1 && N == 2048 && K == 8 && g.n_expert == 256)
++                ::vramlift::q4::graph_spill((int)l, ids_ + tb*K, p_counts, p_start, p_dst,
++                                            p_ptr, staging_, (int)staging_blobs_, cs);
+             stamp(l, 19, grp);
+             grouped(p_ptr, p_start, p_counts, 0, hit_out, true);
+             stamp(l, 20, grp);
+@@ -6758,6 +6766,7 @@
      // Layer splits keep their existing STRATA_SELECT_LONG choice on every stage.
      sel_long_ = select_graph(pos0, T, true);
      if (!capture(T, err)) return false;
@@ -154,15 +172,17 @@
      }
 --- a/engine/src/program/generate.cpp
 +++ b/engine/src/program/generate.cpp
-@@ -84,6 +84,7 @@
+@@ -84,6 +84,9 @@
  #include "strata/core/coupled_draft.hpp"
  #include "strata/core/mtp_slim.hpp"
  #include "strata/core/expert_source.hpp"
 +#include "strata/vramlift_q4/cache.hpp"
++#include "strata/vramlift_q4/graph.hpp"
++#include "strata/vramlift_q4/device.hpp"
  #include "strata/core/foresight_swap.hpp"
  #include "strata/core/pinned.hpp"
  #include "strata/core/pin_budget.hpp"
-@@ -11994,6 +11995,12 @@
+@@ -11994,6 +11997,17 @@
          o.expert_cache = 0;
      }
  #endif
@@ -172,10 +192,15 @@
 +    if (!vl_allowed && std::getenv("VRAMLIFT_QWEN4_MIB"))
 +        std::fprintf(stderr, "vramlift: inactive, requires single GPU and no draft or lookup\n");
 +    auto vl_cache = vl_allowed ? ::vramlift::q4::reserve() : nullptr;
++    const char* vl_share = std::getenv("VRAMLIFT_QWEN4_SHARE");
++    if (vl_share && vl_share[0] == '1' && !::vramlift::q4::graph_sharing()) {
++        std::fprintf(stderr, "vramlift: requested shared slots were not initialized\n");
++        return 1;
++    }
      strata::core::ExpertCache xcache;
      // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
      const bool auto_cache = o.expert_cache < 0;
-@@ -13950,6 +13957,7 @@
+@@ -13950,6 +13964,7 @@
      drive.d.split_rows = !o.no_split_rows;
      drive.d.pool = &pool;
      drive.d.src = srcp;
@@ -183,7 +208,56 @@
      drive.d.n_expert = g.n_expert;
      drive.d.jobs.resize((size_t) K);
      // P1.8 (PR 4972, re-checked as residency changes): when every routed expert sits in the GPU caches the decode reads nothing
-@@ -38458,6 +38466,8 @@
+@@ -37309,6 +37324,48 @@
+                 std::fprintf(stderr, "strata generate: STRATA_VERIFY_DEVICE_HITS=1: planning VRAM expert hits on-device "
+                                      "(--pcie-frac 0: no plan/PCIe flag waits)\n");
+         }
++        // One-shot decode only. Finish all prompt work before replacing a
++        // slot. Leave Strata's residency mask and native arithmetic intact.
++        if (::vramlift::q4::graph_sharing()) {
++            constexpr size_t bytes = ::vramlift::q4::full_bytes;
++            if (!ver.device_hits_active() || drive.d.pcie_num || drive.d.fs || o.serve ||
++                o.adapt_every || o.vram_elastic || slot_kv_elastic || slot_gdn_elastic ||
++                o.expert_cache <= 0 || xcache.slots() != o.expert_cache ||
++                host_res.size() != 40*256 || g.n_layers != 40 || g.n_expert != 256 ||
++                K != 8 || drive.d.cache_blob != (int64_t)bytes || srcp != &arena_src ||
++                multi_gpu || !split_devs.empty() || drive.d.peer || drive.d.remote_count ||
++                o.batch > 1 || o.spec_split || o.spec != 2 || o.no_capture || o.no_token_graph ||
++                o.pipeline_windows > 0 || drive.d.host_res != host_res.data()) {
++                std::fprintf(stderr,"vramlift: incompatible shared-slot execution (hits=%d slots=%lld requested=%lld blob=%lld arena=%d)\n",
++                    (int)ver.device_hits_active(),(long long)xcache.slots(),(long long)o.expert_cache,
++                    (long long)drive.d.cache_blob,(int)(srcp==&arena_src));
++                return 1;
++            }
++            const auto& layout = strata::kernels::cpu::expert_layout();
++            std::vector<::vramlift::q4::LoanSlot> slots;
++            std::vector<uint8_t> used((size_t)xcache.slots());
++            for (int key=0; key<40*256; ++key) {
++                const int l = key/256, e = key%256, id = host_res[(size_t)key];
++                const auto& f = layout.fmt[(size_t)l];
++                if (f.gu_type != 23 || f.d_type != 12 || f.n_embd != 2048 || f.n_ff != 512 ||
++                    f.gu_row != 1088 || f.d_row != 288 || f.up_off != 557056 ||
++                    f.down_off != 1114112 || layout.blob_bytes(l) != bytes ||
++                    f.had_gu || f.had_d || f.had_block || f.tail_off) {
++                    std::fprintf(stderr,"vramlift: shared slots require native IQ4_XS/Q4_K contiguous blobs (l=%d up=%zu down=%zu)\n",
++                                  l,(size_t)f.up_off,(size_t)f.down_off);
++                    return 1;
++                }
++                if (id < 0) continue;
++                if (id >= xcache.slots() || used[id]++ || id != xcache.slot_of(l,e)) return 1;
++                auto* target = (uint8_t*)xcache.device_slot(id);
++                const auto* alias = arena_src.device_alias(l,e);
++                if (!target || (uintptr_t(target)&15u)) return 1;
++                if (!arena_src.pcie_pinned(l,e) || (uintptr_t(alias)&15u)) alias = nullptr;
++                slots.push_back({key,target,alias});
++            }
++            if ((int64_t)slots.size() != xcache.slots()) return 1;
++            ::vramlift::q4::graph_bind(slots);
++        }
+         if (adapt_fetch() > 0) {   // STRATA_ADAPT_FETCH (opt-in; the default on a 12.x card of 16 GiB or less)
+             const char* off = drive.d.usage.empty() ? "the adaptive tier is off" : fetch_off != nullptr ? fetch_off
+                             : ((!adapt_fetch_dma() && o.pcie_mode == "dma") || o.pcie_mode == "direct") ? "--pcie-mode dma / direct"
+@@ -38458,6 +38515,8 @@
                  if (sfx_on) sfx.append(outv[(size_t) i]);
                  if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
                  eos = o.stop_eos && std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
@@ -192,11 +266,3 @@
                  if (!follow.empty()) { follow_differ += fdiff[(size_t) i]; ++follow_emitted; }
              }
              if(cli_ticket.id) {
---- a/engine/CMakeLists.txt
-+++ b/engine/CMakeLists.txt
-@@ -1456,3 +1456,5 @@
- if(STRATA_BUILD_DSV41 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/dsv41/CMakeLists.txt")
-   add_subdirectory(src/dsv41 dsv41)
- endif()
-+
-+include(src/vramlift_q4/strata.cmake)

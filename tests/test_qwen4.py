@@ -295,6 +295,17 @@ class Qwen4Comparison(unittest.TestCase):
         result = compare.parse_run(self.stdout, log, patched=True)
         self.assertEqual(result["gpu_down"], dict(admitted_bytes=2*down, fallback_jobs=1, used_jobs=2))
         self.assertEqual(result["cpu_expert_logical_bytes"], 8*slot + down)
+        loans = (log + "strata generate: expert cache 4352 slots, 6.90 GiB\n"
+                 "vramlift-bind: slots=4352 mapped=3000 limit=1792\n"
+                 "vramlift-shared: routes=960 native=952 spills=11 fetched=11 installed=2 "
+                 "mapped=3000 staging_reads=6815744\n")
+        shared = compare.parse_run(self.stdout, loans, patched=True)
+        self.assertEqual(shared["host_expert_logical_bytes"], 23*slot+down)
+        for bad in (loans.replace("fetched=11", "fetched=12"), loans.replace("6815744", "1"),
+                    loans.replace("native=952", "native=953"), loans.replace("limit=1792", "limit=1"),
+                    loans.replace("vramlift-bind:", "missing:")):
+            with self.assertRaises(ValueError):
+                compare.parse_run(self.stdout, bad, patched=True)
         for bad in (log.replace("fallback=1", "fallback=0"), log.replace("down_extra=-", "down_extra="),
                     log.replace("checked_rows=2048", "checked_rows=2047"), log.replace("admitted=2", "admitted=4")):
             with self.assertRaises(ValueError):
@@ -310,6 +321,44 @@ class Qwen4Comparison(unittest.TestCase):
                     trace.replace("checked_rows=4096", "checked_rows=2048")):
             with self.assertRaises(ValueError):
                 compare.parse_run(out, bad, patched=True, follow=True)
+
+    def test_desktop_r5_slot_sharing(self):
+        v = runpy.run_path(str(ROOT / "results" / "qwen4-35b-a3b" / "verify.py"))
+        line = ("1 3 4352 2912 3 3 150.0 125.0 8 8 3 2 2228224 3407872 -589824 3 3 1 "
+                "2228224 2228224 153.0 1 4352 4096 2048 1 4096 1 2 2 0 2 11 2 3000 6815744 11")
+        row, = v["desktop_rows"]([v["R5_HEADER"], line])
+        self.assertEqual(row["method"], "shared")
+        metrics = v["summarize"]([row, row])
+        self.assertEqual(metrics["same_prefix_pct"], 100)
+        self.assertAlmostEqual(metrics["cache_hits_pct"], 37.5)
+        self.assertAlmostEqual(metrics["down_fallback_pct"], 100/3)
+        self.assertAlmostEqual(metrics["spill_mib_per_token"], 11*1.625/3)
+        self.assertAlmostEqual(metrics["weight_h2d_mib_per_token"], 13*1.625/3)
+        self.assertAlmostEqual(metrics["admission_mib_per_token"], 2*1.625/3)
+        parts = ("cpu_compute", "admission", "staging", "spill")
+        self.assertAlmostEqual(sum(metrics[k+"_mib_per_token"] for k in parts),
+                               metrics["candidate_mib_per_token"])
+        self.assertAlmostEqual(metrics["staging_mib_per_token"], 4*1.625/3)
+        self.assertAlmostEqual(metrics["read_saving_before_staging_pct"]-metrics["read_saving_pct"], 50)
+        self.assertAlmostEqual(metrics["read_saving_without_restores_pct"]-metrics["read_saving_pct"],
+                               100*11/8)
+        self.assertAlmostEqual(metrics["common_read_allowance_mib_per_token"],
+                               metrics["baseline_mib_per_token"] - 2*metrics["candidate_mib_per_token"])
+        suite = [dict(row, prompt=name) for name in v["PROMPTS"][1:]]
+        self.assertEqual(v["check_shared_suite"](suite)["same_prefix_pct"], 100)
+        for bad in (suite[:-1], suite[::-1], [suite[0], *suite[:-1]],
+                    [*suite[:3], dict(suite[3], control_ms="", control_equal="")],
+                    [*suite[:3], dict(suite[3], after="4")]):
+            with self.assertRaises(ValueError):
+                v["check_shared_suite"](bad)
+        # Only one installed slot cannot yield four hits in three tokens.
+        with self.assertRaises(ValueError):
+            v["measure"](dict(row, installed="1", stage_reads="3407872", hits="4", audit_checks="4",
+                              down_rows="6144", audit_down="6144", down_extra="-1179648"))
+        for name, value in dict(spills="12", audit_spills="13", installed="3", mapped="4353",
+                                stage_reads="0", ref_slots="3104", tier_mib="2", audit_checks="2").items():
+            with self.assertRaises(ValueError):
+                v["measure"](dict(row, **{name: value}))
 
     def test_r4_published_measurements(self):
         folder = ROOT / "results" / "qwen4-35b-a3b"
