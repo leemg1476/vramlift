@@ -19,7 +19,10 @@ def parse_run(stdout, stderr, *, patched, follow=False):
     ms = float(timing[2])
     if len(tokens) != int(timing[1]) or not tokens or ms <= 0:
         raise ValueError("invalid decode count or time")
-    widths = {int(k): int(v) for k, v in re.findall(r"T(\d+):(\d+)", hist[1]) if int(v)}
+    pairs = [(int(k), int(v)) for k, v in re.findall(r"T(\d+):(\d+)", hist[1]) if int(v)]
+    if len(pairs) != 1:
+        raise ValueError("expected just one nonempty histogram bucket")
+    widths = dict(pairs)
     if widths != {1: len(tokens)}:
         raise ValueError(f"expected one single-token window per output, got {widths}")
     result = dict(ids=tokens, decode_ms=ms, tok_s=1000 * len(tokens) / ms, windows=widths)
@@ -31,7 +34,8 @@ def parse_run(stdout, stderr, *, patched, follow=False):
         if len(counters) != 1:
             raise ValueError("missing VRAMLift counters, check runtime settings")
         stats = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", counters[0])}
-        if stats["failed"] or not stats["gu_hits"]:
+        if (stats["failed"] or not 0 < stats["gu_checks"] <= stats["gu_hits"] <= stats["candidates"]
+                or min(stats["gu_avoided"], stats["admission_reads"]) < 0):
             raise ValueError("VRAMLift failed or had no hits, inspect stderr")
         result["vramlift"] = stats
     elif counters:
@@ -39,31 +43,85 @@ def parse_run(stdout, stderr, *, patched, follow=False):
     account = re.search(r"^vramlift-account: jobs=(\d+) gu=(\d+) down=(\d+)", stderr, re.M)
     if account:
         jobs, gu, down = map(int, account.groups())
-        if not jobs:
-            raise ValueError("no CPU-routed expert work recorded")
+        if not jobs or min(gu, down) <= 0 or (patched and stats["candidates"] != jobs):
+            raise ValueError("missing or inconsistent CPU expert counters")
         total = gu + down
         if patched:
             total += stats["admission_reads"] - stats["gu_avoided"] + stats["down_extra"]
         if total < 0:
             raise ValueError("invalid routed byte counts")
-        result.update(cpu_expert_jobs=jobs, cpu_expert_logical_bytes=total)
+        result.update(cpu_expert_jobs=jobs, cpu_expert_logical_bytes=total,
+                      cpu_expert_gu_bytes=gu, cpu_expert_down_bytes=down)
+    elif patched:
+        raise ValueError("candidate is missing CPU expert accounting")
     if follow:
         m = re.search(r"^follow\s+(\d+) of (\d+) emitted tokens differ from the argmax", stdout, re.M)
         if not m or int(m[2]) != len(tokens) or int(m[1]) > len(tokens):
             raise ValueError("incomplete same-prefix check")
-        if result["vramlift"]["gu_checks"] != result["vramlift"]["gu_hits"]:
+        if not patched or stats["gu_checks"] != stats["gu_hits"] or stats["gu_avoided"] != 0:
             raise ValueError("some promoted projections were not checked")
         result["match_count"] = len(tokens) - int(m[1])
     return result
 
 
-def run(args, name, reference=None):
+# One IQ4_XS gate/up pair and one Q4_K down projection in the 40-layer pack.
+IQ4_GU = 2 * 512 * 8 * 136
+IQ4_DOWN = 2048 * 2 * 144
+IQ4_SLOT = IQ4_GU + IQ4_DOWN
+
+
+def budget_slots(slots, mib):
+    """Convert the secondary arena to an exact number of whole IQ4_XS experts."""
+    if slots is None or slots < 1 or mib < 2:
+        raise ValueError("equal budget requires --slots and a positive arena")
+    extra, remainder = divmod(mib * (1 << 20), IQ4_SLOT)
+    if remainder or slots + extra > 40 * 256:
+        raise ValueError("use a multiple of 13 MiB that fits in the 10,240-expert model")
+    return slots + extra
+
+
+def compare_budget(args, candidate):
+    """Recheck against the larger-cache reference even if its greedy trace changes."""
+    larger = budget_slots(args.slots, args.mib)
+    jobs = candidate["cpu_expert_jobs"]
+    if (candidate["cpu_expert_gu_bytes"], candidate["cpu_expert_down_bytes"]) != (
+            jobs * IQ4_GU, jobs * IQ4_DOWN):
+        raise ValueError("equal budget requires the UD-IQ4_XS gate/up and Q4_K down format")
+    base = run(args, "budget_baseline", slots=larger)
+    require_matched([base], args.max_new, larger)
+    audit = run(args, "budget_same_prefix", base["ids"])
+    require_matched([candidate, audit], args.max_new, args.slots)
+    if audit["ids"] != base["ids"]:
+        raise ValueError("the engine did not follow the larger cache's continuation")
+    result = {
+        "baseline": base, "same_prefix": audit,
+        "expert_budget_bytes": larger * IQ4_SLOT,
+        "same_prefix_match": audit["match_count"] / args.max_new,
+        "greedy_sequence_equal": candidate["ids"] == base["ids"],
+        "decode_speed_ratio": candidate["tok_s"] / base["tok_s"],
+    }
+    if args.control:
+        repeat = run(args, "budget_repeat", slots=larger)
+        require_matched([base, repeat], args.max_new, larger)
+        result["baseline_repeat"] = repeat
+        result["baseline_sequence_equal"] = base["ids"] == repeat["ids"]
+    key = "cpu_expert_logical_bytes"
+    if base.get(key, 0) > 0:
+        result["cpu_expert_read_reduction"] = 1 - candidate[key] / base[key]
+    print(f"Equal expert budget, Strata {larger} slots, "
+          f"same-prefix {audit['match_count']}/{args.max_new}, "
+          f"decode {result['decode_speed_ratio']:.3f}x")
+    return result
+
+
+def run(args, name, reference=None, *, slots=None):
     folder = args.output / name
     folder.mkdir()
-    exe = args.stock if name == "baseline" and args.stock else args.engine
+    base = name in ("baseline", "baseline_repeat", "budget_baseline", "budget_repeat")
+    exe = args.stock if base and args.stock else args.engine
     cmd = [str(exe.resolve()), "--pack", str(args.pack), "--native", str(args.trunk),
            "--native-dense-gguf", str(args.trunk), "--ple-gguf", str(args.ple),
-           "--expert-profile", str(args.profile), "--expert-cache", str(args.slots or "auto"),
+           "--expert-profile", str(args.profile), "--expert-cache", str(slots or args.slots or "auto"),
            "--vram-reserve-mib", str(args.reserve_mib), "--prefill", str(args.prefill),
            "--max-context", str(args.context), "--kv", "fp16", "--greedy",
            "--tokens-file", str(args.tokens), "--max-new", str(args.max_new),
@@ -71,10 +129,14 @@ def run(args, name, reference=None):
            "--lookup-max-t", "0", "--spec-min-p", "0.1", "--adapt-every", "0"]
     env = {k: v for k, v in os.environ.items() if not k.startswith("VRAMLIFT_QWEN4_")}
     env["STRATA_Q4_OPT"] = "1"
+    if args.repeatable:
+        env.update(STRATA_REPEATABLE="1", STRATA_PREFILL_CPU_SHARE="0",
+                   STRATA_SPEC_FIXED="1", STRATA_ADAPT_OVERLAP="0")
+        cmd += ["--pcie-frac", "0"]
     env["VRAMLIFT_QWEN4_ACCOUNT"] = "1"
     if args.workers:
         cmd += ["--pool-workers", str(args.workers)]
-    if name != "baseline":
+    if not base:
         env.update(VRAMLIFT_QWEN4_DIRECT=str(int(args.direct)),
                    VRAMLIFT_QWEN4_MIB=str(args.mib), VRAMLIFT_QWEN4_AFTER=str(args.after),
                    VRAMLIFT_QWEN4_CHECK=str(int(reference is not None)))
@@ -88,8 +150,18 @@ def run(args, name, reference=None):
         p = subprocess.run(cmd, env=env, stdout=stdout, stderr=stderr, check=False, timeout=args.timeout)
     if p.returncode:
         raise RuntimeError(f"{name} returned {p.returncode}, inspect {err}")
-    return parse_run(out.read_text(errors="replace"), err.read_text(errors="replace"),
-                     patched=name != "baseline", follow=reference is not None)
+    stderr = err.read_text(errors="replace")
+    if args.repeatable and "strata: repeatable mode ON (STRATA_REPEATABLE=1)" not in stderr:
+        raise ValueError("Strata did not enable repeatable placement")
+    data = parse_run(out.read_text(errors="replace"), stderr,
+                     patched=not base, follow=reference is not None)
+    if not args.stock and "cpu_expert_jobs" not in data:
+        raise ValueError("instrumented Strata is missing CPU expert accounting")
+    if not base:
+        mode = re.search(r"^vramlift: q4_lite .* graph=(\d+) direct=(\d+)$", stderr, re.M)
+        if not mode or mode.groups() != ("1", str(int(args.direct))):
+            raise ValueError("expected the CUDA graph and the requested panel mode")
+    return data
 
 
 def main():
@@ -102,7 +174,11 @@ def main():
         p.add_argument("--" + flag, type=int, default=default)
     p.add_argument("--slots", type=int, help="number of primary expert slots in every run")
     p.add_argument("--workers", type=int, help="number of CPU pool workers, excluding the host thread")
-    p.add_argument("--direct", action="store_true", help="use literal IQ4_XS panels for a codec ablation")
+    p.add_argument("--repeatable", action="store_true", help="pin CPU misses and disable the timing-driven prefill split")
+    p.add_argument("--control", action="store_true", help="repeat baseline in a fresh process after the audit")
+    p.add_argument("--direct", action="store_true", help="keep literal IQ4_XS panels for comparison")
+    p.add_argument("--equal-iq4-budget", action="store_true",
+                   help="also compare to Strata with the same expert cache bytes (IQ4_XS only)")
     p.add_argument("--timeout", type=int, default=900, help="maximum seconds per run including model load")
     p.add_argument("--t4-12g", action="store_true", help="reserve excess VRAM on an isolated 15,360 MiB T4")
     args = p.parse_args()
@@ -113,6 +189,11 @@ def main():
     if (not 2 <= args.mib <= 16384 or args.after < 1 or args.max_new < 1 or
             args.reserve_mib < 0 or args.prefill < 1 or args.context <= args.max_new):
         p.error("invalid budget, threshold or context size")
+    if args.equal_iq4_budget:
+        try:
+            budget_slots(args.slots, args.mib)
+        except ValueError as error:
+            p.error(str(error))
     args.output.mkdir(parents=True)
     guard = None
     if args.t4_12g:
@@ -154,12 +235,21 @@ def benchmark(args, cap):
         "greedy_sequence_equal": candidate["ids"] == baseline["ids"],
         "decode_speed_ratio": candidate["tok_s"] / baseline["tok_s"],
     }
+    report["repeatable_requested"] = args.repeatable
+    if args.control:
+        again = run(args, "baseline_repeat")
+        require_matched([baseline, again], args.max_new, args.slots)
+        report["baseline_repeat"] = again
+        report["baseline_sequence_equal"] = baseline["ids"] == again["ids"]
+        print(f"Baseline repeat identical {report['baseline_sequence_equal']}")
     key = "cpu_expert_logical_bytes"
     if key in baseline and key in candidate and baseline[key] > 0:
         base_rate = baseline[key] / len(baseline["ids"])
         new_rate = candidate[key] / len(candidate["ids"])
         report["cpu_expert_read_reduction"] = 1 - new_rate / base_rate
         print(f"CPU expert logical bytes/token {base_rate:.0f} -> {new_rate:.0f}")
+    if args.equal_iq4_budget:
+        report["equal_iq4_budget"] = compare_budget(args, candidate)
     (args.output / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"Same-prefix argmax matches {checked['match_count']}/{n}")
     print(f"Greedy sequence identical {report['greedy_sequence_equal']}")

@@ -40,17 +40,23 @@ The reader checks all 120 expert descriptors, the 40 × 256 STRP header and the 
 ## Run and compare
 
 - **VRAMLift로 답변 생성** generates a reply and stops at the end of the turn.
-- **Strata와 비교** runs the same linked Strata engine in three fresh processes. The first disables the extra cache. The second enables it. The third follows the first run’s token IDs and checks every promoted projection. The third run is excluded from the speed ratio.
-- All three runs use greedy decoding, FP16 KV, 2,048 context positions, a prefill chunk of 128 and one token per decode window. The benchmark continues to its fixed token limit even past an end marker. Only the first reply is displayed.
+- **Strata와 비교** starts a fresh process for each pass. The first disables the extra cache, the second enables it and the third follows the first run's token IDs while rechecking every promoted projection. The first two determine the speed ratio. The **Strata 반복 대조** option defaults to on and repeats the baseline as a fourth pass to check repeatability.
+- Each pass uses greedy decoding, FP16 KV, 2,048 context positions, a prefill chunk of 128 and one token per decode window. The benchmark continues to its fixed token limit even past an end marker. Only the first reply is displayed.
+- The desktop pins Strata repeatable mode for all passes. It disables the CPU prefill share, adaptive overlap and timing-based window selection, sends nonresident misses to the CPU and holds primary slots fixed. Check the repeated baseline before interpreting the token agreement.
+- **기본 질문 4개 순차 비교** processes the four built-in examples one by one, using independent processes. It ignores the question box. The first output folder contains `measurements.txt` with one row per completed case. Cases 1–4 cover a science explanation, a travel plan, Python and a coin puzzle. Case 0 denotes a custom prompt. `seq` tests exact generated token equality. `repeat_seq` also requires equal CPU job counts between the two baseline runs. A dash means the control was disabled.
 - The same-prefix score compares the next-token argmax at each reference position. The free-running sequence check is separate. Missing counters, failed projection checks, zero hits and multi-token windows invalidate a comparison.
-- CPU expert MiB/token counts logical source reads for eligible experts plus admission and down-panel adjustments. It excludes the primary cache’s transfers, other weights and hardware effects. The three runs use the same primary slot count. The second and third allocate an additional VRAM tier within the device limit. This comparison does not give the baseline that extra space as full-expert slots.
+- CPU expert MiB/token counts logical source reads for eligible experts plus admission and down-panel adjustments. It excludes the primary cache’s transfers, other weights and hardware effects. All runs use the same primary slot count. The second and third allocate an additional VRAM tier within the device limit. This comparison does not give the baseline that extra space as full-expert slots.
 - Each run writes settings, token IDs and diagnostics to a fresh `runs` subfolder. Token IDs can reveal the original conversation. Keep these files private.
 
-The defaults use 4,096 primary slots, 128 MiB of extra gate/up memory, five CPU workers plus the host thread, and a 1,024 MiB reserve. Reduce the primary slot count if the memory preflight fails. The reserve participates in preflight and does not auto-resize the primary cache. The **IQ4_XS 원본 캐시** checkbox keeps the original IQ4_XS bytes and uses a DP4A implementation. The default uses lossless row compression.
+The defaults use 4,096 primary slots, 128 MiB of extra gate/up memory, five CPU workers plus the host thread, and a 1,024 MiB reserve. Reduce the primary slot count if the memory preflight fails. The reserve participates in preflight and does not auto-resize the primary cache. The **IQ4_XS 원본 캐시** checkbox reorders the original IQ4_XS codes and scales in place on upload. Four adjacent rows share a tile. Each lane fetches its eight selectors in one aligned 16-byte load per block and uses DP4A. The byte count stays constant. The default uses lossless row compression.
 
 Each enabled run first checks 4,096 synthetic IQ4_XS outputs and two cache misses on the GPU. During decoding, the gate/up kernels are part of Strata's captured graph. A CPU worker never launches or waits for CUDA from inside the layer callback. If the last log line does not change for 300 seconds at startup or 90 seconds after graph capture, the parent stops the isolated run and reports its final lines.
 
 The native module exposes a typed in-process call for a single generation. The desktop application starts another copy of itself for each arm so that all CUDA allocations and process-wide Strata state are released between runs. This also lets **중지** stop only that run.
+
+See the [RTX 3060 measurements and caveats](../../results/qwen4-35b-a3b/RTX3060.md) before choosing a mode.
+
+To recalculate the exported counters locally, run `python results/qwen4-35b-a3b/verify.py "path/to/measurements.txt"` from the checkout. The script accepts multiple exports and groups results by build, method, slot count, tier size, threshold and token limit. Keep worker counts, model and hardware identical across exports you pool. The text export does not contain these details. A local export can include fewer than four rows if a suite was interrupted.
 
 ## Additional checks
 

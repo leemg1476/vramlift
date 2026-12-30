@@ -2,10 +2,14 @@
 import csv
 import hashlib
 import importlib.util
+import json
 import re
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 CODE = ROOT / "qwen4"
@@ -117,6 +121,165 @@ class Qwen4Comparison(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare.require_matched([a, a, a], 3, 4080)
 
+    def test_repeatable_placement_across_all_processes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            opt = SimpleNamespace(output=root, stock=root / "stock", engine=root / "patched",
+                                  trunk=root / "trunk", ple=root / "ple", pack=root / "pack",
+                                  profile=root / "profile", tokens=root / "prompt", slots=4096,
+                                  reserve_mib=1024, max_new=3, context=2048, prefill=128,
+                                  workers=5, repeatable=True, direct=True, mib=128, after=3,
+                                  control=True, timeout=90, equal_iq4_budget=False)
+            history = []
+
+            def simulate(cmd, *, env, stdout, stderr, **unused):
+                name = Path(stdout.name).parent.name
+                history.append(name)
+                base = name.startswith("baseline")
+                self.assertEqual(Path(cmd[0]), opt.stock if base else opt.engine)
+                self.assertEqual(cmd[cmd.index("--pcie-frac")+1], "0")
+                for key, expected in [("REPEATABLE", "1"), ("ADAPT_OVERLAP", "0"),
+                                      ("PREFILL_CPU_SHARE", "0"), ("SPEC_FIXED", "1")]:
+                    self.assertEqual(env["STRATA_" + key], expected)
+                self.assertEqual(env.get("VRAMLIFT_QWEN4_MIB"), None if base else "128")
+                self.assertEqual(env.get("VRAMLIFT_QWEN4_DIRECT"), None if base else "1")
+                out = self.stdout
+                text = "strata: repeatable mode ON (STRATA_REPEATABLE=1): CPU\n"
+                text += "strata generate: expert cache 4096 slots, 6.50 GiB\n" + self.stats
+                if not base:
+                    text += "vramlift: q4_lite gpu_mib=128 graph=1 direct=1\n" + self.tier
+                if name == "same_prefix":
+                    self.assertEqual(Path(cmd[cmd.index("--spec-follow")+1]).read_text(), "7,3,9")
+                    out += "follow    0 of 3 emitted tokens differ from the argmax\n"
+                    text = text.replace("gu_checks=1", "gu_checks=3").replace("gu_avoided=500", "gu_avoided=0")
+                elif name == "baseline_repeat":
+                    out = out.replace("7 3 9", "7 4 9")
+                stdout.write(out.encode())
+                stderr.write(text.encode())
+                return SimpleNamespace(returncode=0)
+
+            with mock.patch.object(compare.subprocess, "run", side_effect=simulate), \
+                    mock.patch.dict(compare.os.environ, {"VRAMLIFT_QWEN4_MIB": "256"}), \
+                    mock.patch("builtins.print"):
+                compare.benchmark(opt, None)
+            self.assertEqual(history, ["baseline", "candidate", "same_prefix", "baseline_repeat"])
+            report = json.loads((root / "comparison.json").read_text())
+            self.assertTrue(report["repeatable_requested"])
+            self.assertFalse(report["baseline_sequence_equal"])
+            self.assertEqual(report["same_prefix_match"], 1.0)
+            self.assertEqual(report["decode_speed_ratio"], 1.0)
+
+    def test_equal_budget_replays_the_larger_cache_reference(self):
+        self.assertEqual(compare.budget_slots(4096, 416), 4352)
+        self.assertEqual(compare.budget_slots(3104, 2028), 4352)
+        for bad in ((None, 416), (4096, 128), (10240, 13), (4096, 0)):
+            with self.assertRaises(ValueError):
+                compare.budget_slots(*bad)
+        args = SimpleNamespace(slots=4096, mib=416, max_new=3, control=True)
+        native = dict(ids=[2, 3, 4], primary_slots=4352, tok_s=30, cpu_expert_logical_bytes=400)
+        candidate = dict(ids=[2, 3, 5], primary_slots=4096, tok_s=33, cpu_expert_logical_bytes=300,
+                         cpu_expert_jobs=10, cpu_expert_gu_bytes=11141120, cpu_expert_down_bytes=5898240)
+        audit = dict(ids=[2, 3, 4], primary_slots=4096, match_count=2)
+        with mock.patch.object(compare, "run", side_effect=[native, audit, native]) as run, \
+                mock.patch("builtins.print"):
+            report = compare.compare_budget(args, candidate)
+        self.assertEqual(run.call_args_list, [
+            mock.call(args, "budget_baseline", slots=4352),
+            mock.call(args, "budget_same_prefix", [2, 3, 4]),
+            mock.call(args, "budget_repeat", slots=4352),
+        ])
+        self.assertEqual(report["expert_budget_bytes"], 7072 * 1048576)
+        self.assertFalse(report["greedy_sequence_equal"])
+        self.assertTrue(report["baseline_sequence_equal"])
+        self.assertEqual(report["same_prefix_match"], 2 / 3)
+        self.assertEqual(report["cpu_expert_read_reduction"], 0.25)
+        self.assertAlmostEqual(report["decode_speed_ratio"], 1.1)
+        with self.assertRaises(ValueError):
+            compare.compare_budget(args, dict(candidate, cpu_expert_down_bytes=1))
+        for bad in (dict(audit, ids=candidate["ids"]), dict(audit, primary_slots=4352)):
+            with mock.patch.object(compare, "run", side_effect=[native, bad]), self.assertRaises(ValueError):
+                compare.compare_budget(args, candidate)
+
+    def test_desktop_results_recalculate(self):
+        path = ROOT / "results" / "qwen4-35b-a3b"
+        check = runpy.run_path(str(path / "verify.py"))["measure"]
+        with (path / "rtx3060.csv").open(encoding="ascii", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertGreaterEqual(len(rows), 4)
+        for row in rows:
+            self.assertGreater(check(row)["speed_ratio"], 0)
+        first = check(rows[0])
+        self.assertAlmostEqual(first["baseline_tok_s"], 41.07, places=2)
+        self.assertAlmostEqual(first["candidate_tok_s"], 32.64, places=2)
+        self.assertAlmostEqual(first["same_prefix_pct"], 91.40625)
+        with self.assertRaises(ValueError):
+            check(dict(rows[0], gu_avoided="123"))
+        with self.assertRaises(ValueError):
+            check(dict(rows[0], matches="129"))
+        with self.assertRaises(ValueError):
+            check(dict(rows[0], sequence_equal="yes"))
+
+    def test_desktop_export_and_pooled_metrics(self):
+        v = runpy.run_path(str(ROOT / "results" / "qwen4-35b-a3b" / "verify.py"))
+        header = v["DESKTOP_HEADER"]
+        self.assertIn('string Columns = "' + header + '"', (CODE / "windows/Result.cs").read_text(encoding="utf-8"))
+        raw = ("1 128 4096 128 3 1 3092.2 3468.7 25108 25108 5645 120 6157697024 "
+               "133693440 0 5645 128 1 133693440 133693440 3053.7 1")
+        row, = v["desktop_rows"]([header, raw])
+        self.assertEqual((row["prompt"], row["method"], row["control_equal"]), ("sky", "direct", "yes"))
+        self.assertAlmostEqual(v["measure"](row)["read_saving_pct"], 14.08055661)
+        other, = v["desktop_rows"]([header, raw.replace("3053.7 1", "- -")])
+        self.assertEqual(other["control_ms"], "")
+        self.assertEqual(other["control_equal"], "")
+        other.update(prompt="travel", baseline_ms="4000", candidate_ms="3000",
+                     baseline_jobs="23000", candidate_jobs="23000", matches="127", sequence_equal="no")
+        stats = v["summarize"]([row, other])
+        self.assertAlmostEqual(stats["speed_ratio"], 7092.2 / 6468.7)
+        self.assertAlmostEqual(stats["same_prefix_pct"], 25500 / 256)
+        expected = 200 * (6157697024 - 133693440) / ((25108 + 23000) * 1703936)
+        self.assertAlmostEqual(stats["read_saving_pct"], expected)
+        for bad in ([], [header], ["bad", raw], [header, raw[:-2]], [header, raw + " 9"],
+                    [header, raw.replace("1 128", "5 128", 1)], [header, raw[:-1] + "2"]):
+            with self.assertRaises(ValueError):
+                v["desktop_rows"](bad)
+        for fields in (dict(raw_bytes="0"), dict(payload_bytes="1"), dict(control_ms="nan"),
+                       dict(baseline_ms="inf"), dict(admission_reads="133693441"),
+                       dict(gu_avoided="-1114112"), dict(candidate_jobs="25109")):
+            with self.assertRaises(ValueError):
+                v["measure"](dict(row, **fields))
+        for series in ([], [row, dict(row, tier_mib="416")], [row, dict(row, method="packed")]):
+            with self.assertRaises(ValueError):
+                v["summarize"](series)
+
+    def test_equal_budget_exports_keep_accuracy_separate(self):
+        path = ROOT / "results" / "qwen4-35b-a3b"
+        verify = runpy.run_path(str(path / "verify.py"))
+        with (path / "rtx3060.csv").open(encoding="ascii", newline="") as f:
+            rows = [r for r in csv.DictReader(f) if r["tier_mib"] == "416" and r["tokens"] == "256"]
+        self.assertEqual([r["prompt"] for r in rows], ["sky", "travel", "code", "coins"])
+        stats = verify["summarize"](rows)
+        self.assertAlmostEqual(stats["same_prefix_pct"], 100)
+        self.assertAlmostEqual(stats["speed_ratio"], 24873.0 / 22460.3)
+        self.assertAlmostEqual(stats["read_saving_pct"], 28.09558834)
+        # A synthetic larger baseline in reverse order tests pooling without
+        # requiring matching greedy paths across two distinct cache layouts.
+        base = [dict(r, primary_slots="4352", baseline_ms="6000", baseline_jobs="48000",
+                     candidate_jobs="48000", control_ms="6100") for r in reversed(rows)]
+        compare_exports = verify["equal_budget"]
+        cross = compare_exports(base, rows)
+        self.assertNotIn("same_prefix_pct", cross)
+        self.assertEqual(cross["expert_budget_mib"], 7072)
+        self.assertAlmostEqual(cross["speed_ratio"], 24000 / 22460.3)
+        self.assertAlmostEqual(cross["repeated_baseline_ratio"], 24400 / 22460.3)
+        self.assertAlmostEqual(cross["read_saving_pct"], 100 * (1 - 247819796480 / (4*48000*1703936)))
+        base[0]["control_equal"] = "no"
+        self.assertNotIn("repeated_baseline_ratio", compare_exports(base, rows))
+        for invalid in ([], base[:3], base[:3]+base[:1], [dict(r, primary_slots="4351") for r in base],
+                        [dict(r, tokens="255", matches="255") for r in base],
+                        [dict(r, prompt="custom") for r in base]):
+            with self.assertRaises(ValueError):
+                compare_exports(invalid, rows)
+
     def test_accounting(self):
         base = compare.parse_run(self.stdout, self.stats, patched=False)
         self.assertEqual(base["cpu_expert_logical_bytes"], 1700)
@@ -135,10 +298,13 @@ class Qwen4Comparison(unittest.TestCase):
 
     def test_no_silent_fallback_or_speculation(self):
         for bad in ("", self.tier.replace("failed=0", "failed=1"),
+                    self.stats + self.tier.replace("gu_checks=1", "gu_checks=0"),
+                    self.stats + self.tier.replace("candidates=8", "candidates=5"),
                     self.tier.replace("gu_hits=3", "gu_hits=0")):
             with self.assertRaises(ValueError):
                 compare.parse_run(self.stdout, bad, patched=True)
         for bad in (self.stdout.replace("T2:0", "T2:2"), self.stdout.replace("T1:3", "T1:2"),
+                    self.stdout.replace("T2:0", "T1:3"),
                     self.stdout.replace("3 tokens", "4 tokens")):
             with self.assertRaises(ValueError):
                 compare.parse_run(bad, self.tier, patched=True)

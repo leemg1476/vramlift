@@ -7,7 +7,7 @@
 | 모델 | 적용 대상 | 검증 범위 |
 |---|---|---|
 | [Muse-Glimmer 1.5 30B](docs/benchmark.md) | Strata Glimmer | T4의 VRAM을 12 GiB로 제한한 28개 질문 비교 |
-| [Qwen4-35B-A3B](qwen4/README.ko.md) | Strata `q4_lite`, UD-Q4_K_M + UD-IQ4_XS | 형식별 40개 층, 전문가 122개, CPU에서 출력 1,499,136개 비트 일치. GPU 실행 미검증 |
+| [Qwen4-35B-A3B](qwen4/README.ko.md) | Strata `q4_lite`, UD-Q4_K_M + UD-IQ4_XS | 형식별 40개 층, 전문가 122개, CPU에서 출력 1,499,136개 비트 일치. [RTX 3060의 UD-IQ4_XS 실측](results/qwen4-35b-a3b/RTX3060.md) |
 
 Qwen4는 라우터가 선택한 전문가에 별도 캐시를 사용합니다. 원본 값을 보존하면서 표본의 gate·up 저장량을 UD-Q4_K_M에서 **2.36%**, UD-IQ4_XS에서 **0.74%** 줄였습니다. [Windows용 앱과 사용법](qwen4/windows/) [Qwen4 CUDA 검증 노트북](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb)
 

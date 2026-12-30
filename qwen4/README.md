@@ -6,7 +6,7 @@ This experimental port targets the [Qwen4-35B-A3B](https://huggingface.co/Qwen/Q
 
 **Validation status**
 
-For each format, host tests passed on 122 experts across all 40 trunk layers. The CUDA kernels compiled for SM 7.5 and SM 8.6. Hardware execution, token agreement, end-to-end speed and whole-model memory traffic remain unmeasured for Qwen4. The T4 numbers in the project overview apply to Muse-Glimmer.
+For each format, host tests passed on 122 experts across all 40 trunk layers. The CUDA kernels compiled for SM 7.5 and SM 8.6. The [RTX 3060 experiments](../results/qwen4-35b-a3b/RTX3060.md) cover UD-IQ4_XS text generation, next-token comparisons and logical CPU expert reads. Full-model DRAM traffic and UD-Q4_K_M hardware performance remain unmeasured. The T4 numbers in the project overview apply to Muse-Glimmer.
 
 ## Windows and UD-IQ4_XS
 
@@ -25,7 +25,7 @@ Pass `--iq4-xs` to `samples.py` and after the sample directory to `vramlift_host
 5. The first promoted result for each expert is checked against the CPU. A mismatch restores native work and disables the tier. With `VRAMLIFT_QWEN4_CHECK=1` every promoted result is checked.
 6. The CPU observes the actual quantized hidden vector. Only a sufficiently sparse observation requests a [column-oriented copy](down.cpp) on a later hit. The AVX2 kernel skips exactly zero columns and handles the original Q4_K, Q5_K and Q6_K bias terms. Dense inputs use Strata's native down kernel. The first use of the column kernel is checked too.
 
-The Windows benchmark holds the same primary expert count across the three runs. The secondary tier uses **additional** VRAM within the card's limit. This isolates the cost and benefit of that tier. To test an equal byte budget separately, account for what Strata could store using the additional space. For example, 128 MiB fits another 78 complete 1.625 MiB IQ4_XS/Q4_K experts.
+The Windows benchmark holds the same primary expert count across all runs. The secondary tier uses **additional** VRAM within the card's limit. This isolates the cost and benefit of that tier. To test an equal byte budget separately, account for what Strata could store using the additional space. For example, 128 MiB fits another 78 complete 1.625 MiB IQ4_XS/Q4_K experts.
 
 The GPU reservation comes **before** `--expert-cache auto`. The normal full-expert cache may shrink. This port compresses the additional gate/up tier and leaves the primary cache's layout intact. Its value depends on reuse, transfer time and displaced full-expert hits. Packing an expert can cost more than it saves on a short prompt. The feature is off by default.
 
@@ -110,9 +110,13 @@ python qwen4/compare.py --engine work/q4-build/strata --pack work/pack \
 
 Set `--slots` to a primary cache size that fits alongside the model, KV cache, graph and secondary tier on your GPU. The runner rejects unequal or missing primary slot counts and unequal output lengths. Without `--slots` it requests automatic sizing, which can produce different counts. `--workers` pins the CPU pool size. `--direct` skips compression on IQ4_XS panels for comparison. `--timeout` limits each process in seconds, including model loading.
 
-On an idle 15,360 MiB T4 only, add `--t4-12g` to hold the existing [12 GiB reservation](../bench/guard12.py) across all three runs. A real 12 GiB card needs no extra guard. `--mib` sets the tier size within available memory. It does not cap total process VRAM.
+On an idle 15,360 MiB T4 only, add `--t4-12g` to hold the existing [12 GiB reservation](../bench/guard12.py) across all runs. A real 12 GiB card needs no extra guard. `--mib` sets the tier size within available memory. It does not cap total process VRAM.
 
 `comparison.json` includes free-running IDs, per-run decode timing, exact sequence equality, the same-prefix match fraction, and tier counters. Local logs include prompt IDs. Use a fresh output directory inside `work/`. A single run is sensitive to cold starts and cache warm-up.
+
+Use `--repeatable` to apply the desktop placement policy. Strata uses `STRATA_REPEATABLE=1`, `--pcie-frac 0`, a fixed window policy, no adaptive overlap and no CPU prefill share. Full-expert cache hits stay on the GPU and misses use the CPU. This keeps the arithmetic split independent of wall-clock timing. Use `--control` to repeat the baseline in another process after the reference replay. Check `baseline_sequence_equal` before attributing a difference to the extra tier. The extra control is excluded from the speed ratio.
+
+For a second reference on UD-IQ4_XS, add `--equal-iq4-budget`. Use `--slots` and a `--mib` value divisible by 13. For example, `--slots 4096 --mib 416 --direct --repeatable --control --equal-iq4-budget` gives the second Strata reference 4,352 full experts. Both sides then budget 7,072 MiB for the expert cache. CUDA workspaces and total process residency can still differ. Different primary slot counts can change CPU/GPU arithmetic, so this mode runs a new same-prefix check using the second reference. The `equal_iq4_budget` section in `comparison.json` holds this separate result. The Windows r3 desktop compares fixed primary slot counts only.
 
 ### Runtime controls
 
@@ -120,7 +124,7 @@ On an idle 15,360 MiB T4 only, add `--t4-12g` to hold the existing [12 GiB reser
 |---|---:|---|
 | `VRAMLIFT_QWEN4_MIB` | 0 | Device budget in MiB including scratch, minimum 2 when enabled |
 | `VRAMLIFT_QWEN4_DOWN_MIB` | Half the device budget | Limit for persistent CPU down panels, 0 disables them |
-| `VRAMLIFT_QWEN4_DIRECT` | 0 | Set to 1 for uncompressed IQ4_XS gate/up with DP4A. Other formats still use the codec |
+| `VRAMLIFT_QWEN4_DIRECT` | 0 | Set to 1 to keep IQ4_XS values in four-row tiles with DP4A and no entropy coding. Other formats still use the codec |
 | `VRAMLIFT_QWEN4_AFTER` | 3 | CPU visits before a promotion request |
 | `VRAMLIFT_QWEN4_MAX_ACTIVE` | 64 | Maximum nonzero Q8_K columns out of 512 for the sparse CPU path |
 | `VRAMLIFT_QWEN4_CHECK` | 0 | Set to 1 to recheck all promoted work against native CPU rows |
