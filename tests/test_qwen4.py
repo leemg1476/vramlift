@@ -311,6 +311,24 @@ class Qwen4Comparison(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare.parse_run(out, bad, patched=True, follow=True)
 
+    def test_r4_published_measurements(self):
+        folder = ROOT / "results" / "qwen4-35b-a3b"
+        v = runpy.run_path(str(folder / "verify.py"))
+        with (folder / "rtx3060-r4.txt").open(encoding="ascii") as source:
+            rows = v["desktop_rows"](source)
+        v["check_pairs"](rows)
+        self.assertEqual([r["prompt"] for r in rows[::2]], ["sky", "travel", "code", "coins"])
+        for group, agree, percent, staged, gain in (
+                (rows[::2], 2048, 58.14, 55.98, 25.33),
+                (rows[1::2], 1955, 49.39, 46.78, 12.73)):
+            summary = v["summarize"](group)
+            self.assertEqual(summary["same_prefix_pct"], agree*100/2048)
+            self.assertEqual(round(summary["read_saving_pct"], 2), percent)
+            self.assertEqual(round(summary["read_saving_with_staging_pct"], 2), staged)
+            self.assertEqual(round((summary["speed_ratio"]-1)*100, 2), gain)
+        self.assertEqual(sum(int(r["fallback"]) for r in rows[::2]), 31387)
+        self.assertEqual(sum(int(r["hits"]) for r in rows[::2]), 290160)
+
     def test_desktop_r4_pair(self):
         v = runpy.run_path(str(ROOT / "results" / "qwen4-35b-a3b" / "verify.py"))
         def parse(line):
@@ -323,6 +341,14 @@ class Qwen4Comparison(unittest.TestCase):
         self.assertEqual(a["method"], "full")
         self.assertEqual(v["measure"](a)["through_end_pct"], 100)
         self.assertEqual(v["measure"](b)["speed_ratio"], 1.2)
+        metrics = v["summarize"]([a, a])
+        self.assertAlmostEqual(metrics["staging_bound_mib_per_token"], 6.5/3)
+        self.assertAlmostEqual(metrics["candidate_with_staging_mib_per_token"],
+                               metrics["candidate_mib_per_token"] + 6.5/3)
+        self.assertAlmostEqual(metrics["read_saving_with_staging_pct"],
+                               metrics["read_saving_pct"] - 50)
+        self.assertAlmostEqual(metrics["common_read_allowance_mib_per_token"],
+                               metrics["baseline_mib_per_token"] - 2*metrics["candidate_with_staging_mib_per_token"])
         changed = dict(b, matches="2", first_diff="3", sequence_equal="no")
         self.assertAlmostEqual(v["measure"](changed)["same_prefix_pct"], 200/3)
         self.assertEqual(v["measure"](changed)["through_end_pct"], 100)

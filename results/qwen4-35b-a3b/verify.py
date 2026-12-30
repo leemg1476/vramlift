@@ -98,6 +98,18 @@ def add_end_metrics(data, rows):
         n = sum(int(r["ref_end"]) or int(r["tokens"]) for r in rows)
         matches = sum(int(r["live_matches"]) for r in rows)
         data.update(through_end_tokens=n, through_end_matches=matches, through_end_pct=100*matches/n)
+        if rows[0]["method"] == "full":
+            # The original admission copy is already counted. Also charge
+            # the read into pinned staging and the PCIe DMA source read.
+            # A panel published on the last token might never be uploaded.
+            extra = 2 * sum(int(r["admission_reads"]) for r in rows)
+            baseline, candidate = map(sum, zip(*(weight_bytes(r) for r in rows)))
+            tokens = sum(int(r["tokens"]) for r in rows)
+            cost = candidate + extra
+            data.update(staging_bound_mib_per_token=extra / (tokens*MIB),
+                        candidate_with_staging_mib_per_token=cost / (tokens*MIB),
+                        read_saving_with_staging_pct=100*(1-cost/baseline),
+                        common_read_allowance_mib_per_token=(baseline-2*cost) / (tokens*MIB))
     return data
 
 

@@ -8,6 +8,8 @@ This experimental port targets the [Qwen4-35B-A3B](https://huggingface.co/Qwen/Q
 
 For each format, host tests passed on 122 experts across all 40 trunk layers. The CUDA kernels compiled for SM 7.5 and SM 8.6. The [RTX 3060 experiments](../results/qwen4-35b-a3b/RTX3060.md) cover UD-IQ4_XS text generation, next-token comparisons and logical CPU expert reads. Full-model DRAM traffic and UD-Q4_K_M hardware performance remain unmeasured. The T4 numbers in the project overview apply to Muse-Glimmer.
 
+[RTX 3060, r4](../results/qwen4-35b-a3b/RTX3060-r4.md) compared four 512-token requests without speculative decoding. With the same expert-cache budget, throughput changed by +12.73%, logical CPU expert reads fell 49.39%, and same-prefix agreement was 95.46%. With 2,028 MiB added to an unchanged primary cache, agreement was 100.00%. These results do not establish 50% lower whole-model RAM traffic.
+
 ## Windows and UD-IQ4_XS
 
 The [Windows x64 desktop client](windows/README.md) opens a prepared UD-IQ4_XS installation and compares single-turn text generation with the tier off, on and checked. The [Korean quick start](windows/QUICKSTART.ko.txt) describes model selection and the local logs. This client requires the 40-layer trunk and corresponding native pack.

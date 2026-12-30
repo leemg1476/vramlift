@@ -13,6 +13,8 @@
 
 The [Qwen4 port](qwen4/) uses a separate routed-expert cache and preserves the model's original quantized values. Sampled gate/up storage fell **2.36%** for UD-Q4_K_M and **0.74%** for UD-IQ4_XS. [Windows desktop client](qwen4/windows/). [Open the Qwen4 CUDA check in Colab](https://colab.research.google.com/github/leemg1476/vramlift/blob/main/notebooks/Qwen4.ipynb).
 
+[RTX 3060, r4](results/qwen4-35b-a3b/RTX3060-r4.md) compared four 512-token requests without speculative decoding. With the same expert-cache budget, throughput changed by +12.73%, logical CPU expert reads fell 49.39%, and same-prefix agreement was 95.46%. With 2,028 MiB added to an unchanged primary cache, agreement was 100.00%. These results do not establish 50% lower whole-model RAM traffic.
+
 ## Muse-Glimmer 1.5 30B
 
 VRAMLift is an experimental patch for [Strata Glimmer](https://github.com/Niko1221/Strata/tree/464a7bde8c67caf98a65a971fa8bc9856720941c/engine/src/glimmer). It losslessly packs the GPU's existing Q4_K weights, uses the space to move more feed-forward work to the GPU, and skips CPU weight columns whose quantized input is exactly zero.
