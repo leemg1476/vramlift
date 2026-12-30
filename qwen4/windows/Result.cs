@@ -10,7 +10,7 @@ namespace VRAMLift {
     internal sealed class Result {
         public int[] Ids;
         public double Milliseconds;
-        public long Jobs, Bytes, Hits, Checks, Mismatches, Admitted, CheckedRows;
+        public long Jobs, Bytes, Hits, Checks, Mismatches, Admitted, CheckedRows, Slots, Avoided, Copies, DownExtra;
         public bool Enabled;
         public double Speed { get { return 1000.0 * Ids.Length / Milliseconds; } }
         public double MiB { get { return (double)Bytes / Ids.Length / 1048576.0; } }
@@ -41,12 +41,16 @@ namespace VRAMLift {
             }
             if (!single) throw new InvalidDataException("T1 카운터가 없습니다.");
             var account = Require(stderr, @"^vramlift-account: jobs=(\d+) gu=(\d+) down=(\d+)", "CPU expert counters");
+            var slots = Require(stderr, @"^strata generate: expert cache (\d+) slots,", "GPU expert slots");
+            r.Slots = Number(slots, 1);
             r.Jobs = Number(account, 1);
             r.Bytes = checked(Number(account, 2) + Number(account, 3));
             if (mode != 3 && (r.Jobs == 0 || r.Bytes == 0)) throw new InvalidDataException("CPU 전문가 작업이 없습니다.");
             var stats = Regex.Matches(stderr, @"^vramlift: candidates=\d+.*$", RegexOptions.Multiline);
             if (stats.Count != (mode == 0 ? 0 : 1)) throw new InvalidDataException("VRAMLift 활성화 상태가 예상과 다릅니다.");
             if (mode != 0) {
+                Require(stderr, @"^vramlift-test: GPU vs AVX2 PASS rows=4096 misses=2 direct=[01]$", "GPU 준비 검사");
+                Require(stderr, @"^vramlift: q4_lite .* graph=1 direct=[01]$", "CUDA graph");
                 var counters = new Dictionary<string, long>();
                 foreach (Match m in Regex.Matches(stats[0].Value, @"(\w+)=(-?\d+)"))
                     counters.Add(m.Groups[1].Value, Number(m, 2));
@@ -56,6 +60,12 @@ namespace VRAMLift {
                 r.CheckedRows = counters["down_checked_rows"];
                 if (counters["failed"] != 0 || (mode != 3 && r.Hits == 0))
                     throw new InvalidDataException("VRAMLift 검증 실패 또는 캐시 적중 없음 · " + stats[0].Value);
+                if (r.Checks > r.Hits || r.Hits > r.Jobs || counters["candidates"] != r.Jobs ||
+                    (r.Hits > 0 && (r.Checks == 0 || r.Admitted == 0)))
+                    throw new InvalidDataException("일치하지 않는 GPU 작업 수");
+                r.Avoided = counters["gu_avoided"];
+                r.Copies = counters["admission_reads"];
+                r.DownExtra = counters["down_extra"];
                 r.Enabled = r.Hits > 0;
                 r.Bytes = checked(r.Bytes + counters["admission_reads"] - counters["gu_avoided"] + counters["down_extra"]);
                 if (r.Bytes < 0) throw new InvalidDataException("잘못된 가중치 바이트 수");
@@ -71,12 +81,15 @@ namespace VRAMLift {
         internal static string Compare(Result a, Result b, Result audit) {
             if (!audit.Ids.SequenceEqual(a.Ids) || a.Ids.Length != b.Ids.Length)
                 throw new InvalidDataException("검증 시 기준 토큰을 따르지 않았습니다.");
+            if (a.Slots != b.Slots || a.Slots != audit.Slots)
+                throw new InvalidDataException("GPU 기본 캐시 슬롯 수가 다릅니다. 기본 슬롯 수를 고정하고 비교하세요.");
             return String.Format(CultureInfo.InvariantCulture,
                 "동일 입력 일치  {0}/{1} ({2:F3}%)     생성열  {3}     속도  {4:F3}배\r\n" +
-                "CPU 전문가 가중치  {5:F2} → {6:F2} MiB/토큰   ({7:F2}% 절감)     GPU 대조  {8:N0}회",
+                "CPU 전문가 가중치  {5:F2} → {6:F2} MiB/토큰   ({7:F2}% 절감)     GPU 대조  {8:N0}회\r\n" +
+                "기본 GPU {9:N0}개    등록 {10:N0}개    읽기 생략 {11:N0} B    등록 읽기 {12:N0} B    down 증감 {13:N0} B",
                 a.Ids.Length - audit.Mismatches, a.Ids.Length, 100.0 * (a.Ids.Length - audit.Mismatches) / a.Ids.Length,
                 a.Ids.SequenceEqual(b.Ids) ? "같음" : "다름", b.Speed / a.Speed, a.MiB, b.MiB,
-                (1 - b.MiB / a.MiB) * 100, audit.Checks);
+                (1 - b.MiB / a.MiB) * 100, audit.Checks, a.Slots, b.Admitted, b.Avoided, b.Copies, b.DownExtra);
         }
     }
 }

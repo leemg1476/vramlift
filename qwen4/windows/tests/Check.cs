@@ -8,8 +8,9 @@ namespace VRAMLift {
     static class Check {
         const string Output = "output  : 7 3 9\r\nwindow sizes   T1:3 T2:0 (min draft probability 0.10)\r\n" +
                               "decode                   3 tokens in 150.0 ms  ->  20.00 tok/s\r\n";
-        const string Account = "vramlift-account: jobs=8 gu=1000 down=700\r\n";
-        const string Tier = "vramlift: candidates=8 admitted=2 admission_reads=200 gu_hits=3 gu_checks=1 " +
+        const string Account = "strata generate: expert cache 4096 slots, 6.50 GiB of VRAM; policy is\r\nvramlift-account: jobs=8 gu=1000 down=700\r\n";
+        const string Tier = "vramlift-test: GPU vs AVX2 PASS rows=4096 misses=2 direct=0\r\n" +
+                            "vramlift: q4_lite gpu_mib=128 graph=1 direct=0\r\nvramlift: candidates=8 admitted=2 admission_reads=200 gu_hits=3 gu_checks=1 " +
                             "gu_avoided=500 down_checked_rows=0 down_extra=-20 failed=0\r\n";
         static void Require(bool ok) { if (!ok) throw new Exception("check failed"); }
         static void Reject(Action f) {
@@ -32,6 +33,12 @@ namespace VRAMLift {
             Reject(() => Result.Parse(forced, Account + Tier, 2, 3));
             Reject(() => Result.Parse(Output.Replace("T2:0", "T2:1"), Account, 0, 3));
             Reject(() => Result.Parse(Output, Account, 0, 4));
+            Reject(() => Result.Parse(Output, Account + Tier.Replace("PASS", "FAIL"), 1, 3));
+            Reject(() => Result.Parse(Output, Account + Tier.Replace("graph=1", "graph=0"), 1, 3));
+            Reject(() => Result.Parse(Output, Account + Tier.Replace("candidates=8", "candidates=7"), 1, 3));
+            b.Slots = 4020;
+            Reject(() => Result.Compare(a, b, c));
+            b.Slots = 4096;
             c.Ids[2] = 10;
             Reject(() => Result.Compare(a, b, c));
             Console.WriteLine("PASS: T1-only output, timing, accounting, same-prefix checks and rejected fallbacks");

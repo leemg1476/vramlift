@@ -21,9 +21,11 @@ Pass `--iq4-xs` to `samples.py` and after the sample directory to `vramlift_host
 1. Strata handles its normal full-expert GPU hits. [The patch](strata.patch) intercepts eligible single-token CPU jobs after routing. It leaves multi-token work and unsupported formats on the original path.
 2. [The tier](cache.cpp) counts CPU misses by layer and expert. After the third visit, a bounded background worker packs the original gate and up rows and verifies the codes. It copies the source before Strata can recycle a temporary blob. Entries stay until the arena fills or the model closes.
 3. [The codec](pack.hpp) preserves every original coefficient and code. It packs the high bytes of FP16 scales when their range permits, uses two context tables and eight byte-oriented rANS streams per row, and keeps an uncompressed row if coding would increase its size. The row directory is included in the reported payload.
-4. [CUDA](device.cuh) consumes the resident rows and one Q8_K vector. Groups of eight lanes reproduce Strata's AVX2 partial sums, signed-byte behavior, FMA order and reduction tree. The host applies SiLU and multiplication. Strata then quantizes the hidden vector as usual.
+4. [The verifier graph](device.cu) builds Q8_K from the activation and computes the resident gate/up rows before Strata signals the CPU. New panels are transferred between token windows. The callback only reads host memory and validates the key, offset and quantized activation. [CUDA](device.cuh) consumes the resident rows and one Q8_K vector. Groups of eight lanes reproduce Strata's AVX2 partial sums, signed-byte behavior, FMA order and reduction tree. The host applies SiLU and multiplication. Strata then quantizes the hidden vector as usual.
 5. The first promoted result for each expert is checked against the CPU. A mismatch restores native work and disables the tier. With `VRAMLIFT_QWEN4_CHECK=1` every promoted result is checked.
 6. The CPU observes the actual quantized hidden vector. Only a sufficiently sparse observation requests a [column-oriented copy](down.cpp) on a later hit. The AVX2 kernel skips exactly zero columns and handles the original Q4_K, Q5_K and Q6_K bias terms. Dense inputs use Strata's native down kernel. The first use of the column kernel is checked too.
+
+The Windows benchmark holds the same primary expert count across the three runs. The secondary tier uses **additional** VRAM within the card's limit. This isolates the cost and benefit of that tier. To test an equal byte budget separately, account for what Strata could store using the additional space. For example, 128 MiB fits another 78 complete 1.625 MiB IQ4_XS/Q4_K experts.
 
 The GPU reservation comes **before** `--expert-cache auto`. The normal full-expert cache may shrink. This port compresses the additional gate/up tier and leaves the primary cache's layout intact. Its value depends on reuse, transfer time and displaced full-expert hits. Packing an expert can cost more than it saves on a short prompt. The feature is off by default.
 
@@ -66,7 +68,7 @@ The downloader requests 120 ranges totaling 241,270,784 bytes. With a local firs
 
 ## Build the patched engine and CUDA checks
 
-Use Linux x86-64, CMake 3.24+, Ninja and the CUDA toolkit with cuBLAS. The local build used GCC 13.3 and CUDA 12.8. Use `75` for T4 or `86` for RTX 3060. The installer verifies all six patched source files before writing. It expects the pinned checkout from the previous section.
+Use Linux x86-64, CMake 3.24+, Ninja and the CUDA toolkit with cuBLAS. The local build used GCC 13.3 and CUDA 12.8. Use `75` for T4 or `86` for RTX 3060. The installer verifies all seven patched source files before writing. It expects the pinned checkout from the previous section.
 
 ```bash
 python qwen4/install.py work/Strata-q4 --check
@@ -86,7 +88,7 @@ diff -u work/q4-host.csv work/q4-cuda.csv
 cmake --build work/q4-build --target strata -j 2
 ```
 
-`vramlift_pool` runs the real CPU pool with a simulated device. It exercises both schedulers, synchronous and asynchronous admission, contiguous and mapped weights and an intentional mismatch. A single `failed=1` line at the end of each fault-injection test is expected. `vramlift_cuda` requires a real GPU. It uses a 16 MiB test arena and fails if CUDA initialization or a comparison fails.
+`vramlift_pool` runs the real CPU pool with a simulated device. It exercises both schedulers, synchronous and asynchronous admission, contiguous and mapped weights, one-window publication delay and an intentional mismatch. A single `failed=1` line at the end of each fault-injection test is expected. `vramlift_cuda` requires a real GPU. It first replays captured graphs with synthetic IQ4_XS inputs. It checks packed and literal rows against AVX2 and validates misses before admission and after a routing change. It then uses a 16 MiB test arena for the selected sample weights and fails if CUDA initialization or a comparison fails.
 
 ## Run a full-model comparison
 
@@ -101,10 +103,12 @@ python "$tools/make_profile.py" --no-base --n-layer 40 --n-expert 256 --out work
 python qwen4/compare.py --engine work/q4-build/strata --pack work/pack \
   --trunk work/trunk.gguf --ple "$prefix-00002-of-00002.gguf" \
   --profile work/profile.bin --tokens work/prompt.ids --output work/q4-run \
-  --max-new 128 --mib 128 --after 3
+  --max-new 128 --mib 128 --after 3 --slots 3072
 ```
 
 [The comparison runner](compare.py) uses the same executable with the tier off, then on. Supply `--stock /path/to/stock/strata` to use a separate upstream binary. It also runs a checked `--spec-follow` continuation to compare argmax decisions at **identical prefixes**. The forced sequence is excluded from speed measurements. Strata requires a window capacity of at least two for this native pack. The runner uses `--spec 2` with draft models absent, suffix and chain lookup disabled, and `STRATA_Q4_OPT=1`. It rejects an output histogram with any window wider than one token, a failed tier, missing counters or zero hits.
+
+Set `--slots` to a primary cache size that fits alongside the model, KV cache, graph and secondary tier on your GPU. The runner rejects unequal or missing primary slot counts and unequal output lengths. Without `--slots` it requests automatic sizing, which can produce different counts. `--workers` pins the CPU pool size. `--direct` skips compression on IQ4_XS panels for comparison. `--timeout` limits each process in seconds, including model loading.
 
 On an idle 15,360 MiB T4 only, add `--t4-12g` to hold the existing [12 GiB reservation](../bench/guard12.py) across all three runs. A real 12 GiB card needs no extra guard. `--mib` sets the tier size within available memory. It does not cap total process VRAM.
 
@@ -116,6 +120,7 @@ On an idle 15,360 MiB T4 only, add `--t4-12g` to hold the existing [12 GiB reser
 |---|---:|---|
 | `VRAMLIFT_QWEN4_MIB` | 0 | Device budget in MiB including scratch, minimum 2 when enabled |
 | `VRAMLIFT_QWEN4_DOWN_MIB` | Half the device budget | Limit for persistent CPU down panels, 0 disables them |
+| `VRAMLIFT_QWEN4_DIRECT` | 0 | Set to 1 for uncompressed IQ4_XS gate/up with DP4A. Other formats still use the codec |
 | `VRAMLIFT_QWEN4_AFTER` | 3 | CPU visits before a promotion request |
 | `VRAMLIFT_QWEN4_MAX_ACTIVE` | 64 | Maximum nonzero Q8_K columns out of 512 for the sparse CPU path |
 | `VRAMLIFT_QWEN4_CHECK` | 0 | Set to 1 to recheck all promoted work against native CPU rows |

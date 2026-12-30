@@ -23,6 +23,9 @@ def parse_run(stdout, stderr, *, patched, follow=False):
     if widths != {1: len(tokens)}:
         raise ValueError(f"expected one single-token window per output, got {widths}")
     result = dict(ids=tokens, decode_ms=ms, tok_s=1000 * len(tokens) / ms, windows=widths)
+    primary = re.search(r"^strata generate: expert cache (\d+) slots,", stderr, re.M)
+    if primary:
+        result["primary_slots"] = int(primary[1])
     counters = re.findall(r"^vramlift: (candidates=\d+.*)$", stderr, re.M)
     if patched:
         if len(counters) != 1:
@@ -60,7 +63,7 @@ def run(args, name, reference=None):
     exe = args.stock if name == "baseline" and args.stock else args.engine
     cmd = [str(exe.resolve()), "--pack", str(args.pack), "--native", str(args.trunk),
            "--native-dense-gguf", str(args.trunk), "--ple-gguf", str(args.ple),
-           "--expert-profile", str(args.profile), "--expert-cache", "auto",
+           "--expert-profile", str(args.profile), "--expert-cache", str(args.slots or "auto"),
            "--vram-reserve-mib", str(args.reserve_mib), "--prefill", str(args.prefill),
            "--max-context", str(args.context), "--kv", "fp16", "--greedy",
            "--tokens-file", str(args.tokens), "--max-new", str(args.max_new),
@@ -69,8 +72,11 @@ def run(args, name, reference=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("VRAMLIFT_QWEN4_")}
     env["STRATA_Q4_OPT"] = "1"
     env["VRAMLIFT_QWEN4_ACCOUNT"] = "1"
+    if args.workers:
+        cmd += ["--pool-workers", str(args.workers)]
     if name != "baseline":
-        env.update(VRAMLIFT_QWEN4_MIB=str(args.mib), VRAMLIFT_QWEN4_AFTER=str(args.after),
+        env.update(VRAMLIFT_QWEN4_DIRECT=str(int(args.direct)),
+                   VRAMLIFT_QWEN4_MIB=str(args.mib), VRAMLIFT_QWEN4_AFTER=str(args.after),
                    VRAMLIFT_QWEN4_CHECK=str(int(reference is not None)))
     if reference is not None:
         path = folder / "reference.ids"
@@ -79,7 +85,7 @@ def run(args, name, reference=None):
     print(f"Running {name}", flush=True)
     out, err = folder / "stdout.log", folder / "stderr.log"
     with out.open("wb") as stdout, err.open("wb") as stderr:
-        p = subprocess.run(cmd, env=env, stdout=stdout, stderr=stderr, check=False)
+        p = subprocess.run(cmd, env=env, stdout=stdout, stderr=stderr, check=False, timeout=args.timeout)
     if p.returncode:
         raise RuntimeError(f"{name} returned {p.returncode}, inspect {err}")
     return parse_run(out.read_text(errors="replace"), err.read_text(errors="replace"),
@@ -94,8 +100,16 @@ def main():
     for flag, default in [("max-new", 128), ("context", 4096), ("prefill", 512),
                           ("reserve-mib", 512), ("mib", 128), ("after", 3)]:
         p.add_argument("--" + flag, type=int, default=default)
+    p.add_argument("--slots", type=int, help="number of primary expert slots in every run")
+    p.add_argument("--workers", type=int, help="number of CPU pool workers, excluding the host thread")
+    p.add_argument("--direct", action="store_true", help="use literal IQ4_XS panels for a codec ablation")
+    p.add_argument("--timeout", type=int, default=900, help="maximum seconds per run including model load")
     p.add_argument("--t4-12g", action="store_true", help="reserve excess VRAM on an isolated 15,360 MiB T4")
     args = p.parse_args()
+    if args.slots is not None and not 1 <= args.slots <= 10240:
+        p.error("primary slots must be between 1 and 10240")
+    if args.timeout < 1 or (args.workers is not None and not 1 <= args.workers <= 64):
+        p.error("invalid timeout or CPU pool size")
     if (not 2 <= args.mib <= 16384 or args.after < 1 or args.max_new < 1 or
             args.reserve_mib < 0 or args.prefill < 1 or args.context <= args.max_new):
         p.error("invalid budget, threshold or context size")
@@ -114,16 +128,27 @@ def main():
             guard12.check(guard[0].cudaFree(guard[1]))
 
 
+def require_matched(runs, count, slots):
+    if any(len(r["ids"]) != count for r in runs):
+        raise ValueError("expected the same fixed number of tokens in all arms")
+    actual = [r.get("primary_slots") for r in runs]
+    if None in actual or len(set(actual)) != 1 or (slots and actual[0] != slots):
+        raise ValueError(f"primary cache sizes {actual} differ or missing. Retry with a fixed --slots budget.")
+    return actual[0]
+
+
 def benchmark(args, cap):
     baseline = run(args, "baseline")
     candidate = run(args, "candidate")
     checked = run(args, "same_prefix", baseline["ids"])
+    slots = require_matched([baseline, candidate, checked], args.max_new, args.slots)
     if checked["ids"] != baseline["ids"]:
         raise ValueError("the engine did not follow the reference continuation")
     n = len(baseline["ids"])
     report = {
         "baseline": baseline, "candidate": candidate, "same_prefix": checked,
         "baseline_executable": "separate" if args.stock else "same binary with tier disabled",
+        "primary_slots": slots, "workers": args.workers, "direct_iq4": args.direct,
         "guard": cap, "tier_mib": args.mib, "after": args.after, "reserve_mib": args.reserve_mib,
         "same_prefix_match": checked["match_count"] / n,
         "greedy_sequence_equal": candidate["ids"] == baseline["ids"],

@@ -60,6 +60,7 @@ struct Entry {
 
 struct Pending {
     int id, type, down_type;
+    bool direct = false;
     std::vector<Byte> source;
     Panel panel;
     std::unique_ptr<Down> down;
@@ -80,7 +81,8 @@ void build(Pending& p) {
     if (p.down_type) {
         p.down = std::make_unique<Down>(p.down_type, p.source.data());
         std::vector<Byte>().swap(p.source);
-    } else if (p.type == IQ4) encode<IQ4>(p);
+    } else if (p.direct) p.panel.bytes = std::move(p.source);
+    else if (p.type == IQ4) encode<IQ4>(p);
     else if (p.type == Q4) encode<Q4>(p);
     else encode<Q5>(p);
 }
@@ -116,7 +118,7 @@ class Tier final : public Cache {
     uint64_t admitted = 0, raw = 0, payload = 0, hits = 0, checks = 0, avoided = 0, copied = 0;
     uint64_t candidates = 0;
     int threshold, max_active;
-    bool verify, synchronous, full = false;
+    bool verify, synchronous, graph = false, direct = false, full = false;
     Counters counters;
     std::array<Entry, layers*experts> entries{};
     float ff[limit][hidden]{};
@@ -168,7 +170,7 @@ class Tier final : public Cache {
             full = gpu->capacity() - used < 1100*1000;
             return;
         }
-        gpu->upload(used, p.panel.bytes.data(), n);
+        gpu->publish(p.id,p.type,used,std::move(p.panel.bytes),p.direct);
         entry.offset = used;
         entry.ready = true;
         entry.pending = false;
@@ -202,6 +204,7 @@ class Tier final : public Cache {
         Pending p{};
         p.id = key;
         p.type = f.gu_type;
+        p.direct = direct && f.gu_type == IQ4;
         p.source.resize(gu*2);
         std::memcpy(p.source.data(), blob, gu);
         std::memcpy(p.source.data()+gu, role(blob, f.up_off), gu);
@@ -229,7 +232,7 @@ class Tier final : public Cache {
 
     void submit(Pending p) {
         copied += p.source.size();
-        if (synchronous) {
+        if (synchronous || p.direct) {
             build(p);
             install(p);
         } else {
@@ -245,6 +248,7 @@ class Tier final : public Cache {
         if (!synchronous && pending) drain();
         int map[limit], n = 0;
         size_t offsets[limit];
+        const float* published[limit]{};
         const void* activation = nullptr;
         for (int j = 0; j < count; ++j) {
             const auto& job = jobs[j];
@@ -266,16 +270,20 @@ class Tier final : public Cache {
             if (entry.gu_type != f.gu_type || entry.down_type != f.d_type) continue;
             if (!entry.ready) admit(key, f, job.blob);
             if (!entry.ready) continue;
+            if (graph) {
+                published[n] = gpu->lookup(key,f.gu_type,entry.offset,activation);
+                if (!published[n]) continue; // publication takes effect next token
+            }
             map[n] = j;
             offsets[n++] = entry.offset;
         }
         if (!n) return;
-        const float* data = gpu->evaluate(base.gu_type, offsets, n, activation);
+        const float* data = graph ? nullptr : gpu->evaluate(base.gu_type, offsets, n, activation);
         for (int i = 0; i < n; ++i) {
             auto& job = jobs[map[i]];
             const auto& f = job.fmt ? *job.fmt : base;
             auto& entry = entries[l*experts + job.vl.id];
-            const float* g = data + i*rows;
+            const float* g = graph ? published[i] : data + i*rows;
             const float* u = g + hidden;
             for (int r = 0; r < hidden; ++r)
                 ff[i][r] = (g[r]/(1.f + std::exp(-g[r]))) * u[r];
@@ -320,9 +328,11 @@ public:
           max_active(setting("VRAMLIFT_QWEN4_MAX_ACTIVE", 64, 0, hidden)),
           verify(setting("VRAMLIFT_QWEN4_CHECK", 0, 0, 1)),
           synchronous(setting("VRAMLIFT_QWEN4_SYNC", 0, 0, 1)) {
+        graph = gpu->attach();
+        direct = graph && setting("VRAMLIFT_QWEN4_DIRECT",0,0,1);
         if (!synchronous) worker = std::thread(&Tier::loop, this);
-        std::fprintf(stderr, "vramlift: q4_lite gpu_mib=%d down_mib=%zu after=%d check=%d sync=%d\n",
-                     budget, host_budget/mib, threshold, int(verify), int(synchronous));
+        std::fprintf(stderr, "vramlift: q4_lite gpu_mib=%d down_mib=%zu after=%d check=%d sync=%d graph=%d direct=%d\n",
+                     budget, host_budget/mib, threshold, int(verify), int(synchronous), int(graph), int(direct));
     }
 
     void prepare(int layer, const NativeFmt& f, ExpertJobMulti* jobs, int count,

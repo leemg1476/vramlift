@@ -16,18 +16,20 @@ namespace VRAMLift {
         internal readonly string DirectoryName;
         readonly Model model;
         readonly int[] prompt;
-        readonly int length, workers, reserve, tier, threshold;
+        readonly int length, workers, reserve, tier, threshold, primary, direct;
         readonly Action<string> progress;
         readonly CancellationToken cancellation;
 
         internal Engine(Model model, string question, int length, int workers, int reserve,
-                        int tier, int threshold, Action<string> progress, CancellationToken token) {
+                        int tier, int threshold, int primary, int direct, Action<string> progress, CancellationToken token) {
             this.model = model;
             this.length = length;
             this.workers = workers;
             this.reserve = reserve;
             this.tier = tier;
             this.threshold = threshold;
+            this.primary = primary;
+            this.direct = direct;
             this.progress = progress;
             cancellation = token;
             prompt = model.Codec.Chat(question);
@@ -38,8 +40,8 @@ namespace VRAMLift {
             File.WriteAllText(Path.Combine(DirectoryName, "settings.txt"),
                 String.Format(CultureInfo.InvariantCulture,
                 "IQ4_XS/Q4_K, T1, greedy, context=2048, prefill=128, kv=fp16\r\n" +
-                "prompt={0} max_new={1} workers={2} reserve_mib={3} tier_mib={4} after={5}\r\n",
-                prompt.Length, length, workers, reserve, tier, threshold));
+                "prompt={0} max_new={1} workers={2} reserve_mib={3} tier_mib={4} after={5} primary={6} direct={7}\r\n",
+                prompt.Length, length, workers, reserve, tier, threshold, primary, direct));
         }
         static string Read(string folder, string file) {
             string path = Path.Combine(folder, file);
@@ -81,9 +83,13 @@ namespace VRAMLift {
             env["VL_RESERVE"] = reserve.ToString();
             env["VL_TIER"] = tier.ToString();
             env["VL_AFTER"] = threshold.ToString();
+            env["VL_PRIMARY"] = primary.ToString();
+            env["VL_DIRECT"] = direct.ToString();
             int rc;
             using (var process = Process.Start(info)) {
                 var watch = Stopwatch.StartNew();
+                string last = "";
+                TimeSpan changed = TimeSpan.Zero;
                 while (!process.WaitForExit(750)) {
                     if (cancellation.IsCancellationRequested) {
                         try { process.Kill(); } catch (InvalidOperationException) { }
@@ -92,6 +98,14 @@ namespace VRAMLift {
                     }
                     string err = Read(dir, "stderr.log");
                     string line = Tail(err, 1);
+                    if (line != last) { last = line; changed = watch.Elapsed; }
+                    // Stop only this app's isolated trial if its logging stops.
+                    var idle = (watch.Elapsed - changed).TotalSeconds;
+                    if (idle > (err.Contains("captured the 1-token window") ? 90 : 300)) {
+                        try { process.Kill(); } catch (InvalidOperationException) { }
+                        process.WaitForExit();
+                        throw new TimeoutException(Names[mode] + " 진행 중단 · " + Tail(err, 5));
+                    }
                     if (line.Length == 0) line = "모델과 CUDA 런타임을 준비하고 있습니다.";
                     progress(Names[mode] + "  ·  " + (int)watch.Elapsed.TotalSeconds + "초  ·  " + line);
                 }
@@ -101,7 +115,12 @@ namespace VRAMLift {
             string stdout = Read(dir, "stdout.log"), stderr = Read(dir, "stderr.log");
             string detail = Read(dir, "error.log") + "\r\n" + Tail(stderr, 6);
             if (rc != 0) throw new InvalidOperationException(Names[mode] + " 종료 코드 0x" + rc.ToString("X8") + detail);
-            try { return Result.Parse(stdout, stderr, mode, length); }
+            try {
+                Result parsed = Result.Parse(stdout, stderr, mode, length);
+                if (primary > 0 && parsed.Slots != primary)
+                    throw new InvalidDataException("고정한 GPU 전문가 수와 실제 사용한 수가 다릅니다.");
+                return parsed;
+            }
             catch (Exception ex) {
                 throw new InvalidDataException(ex.Message + "\r\n" + Tail(stdout, 5) + detail, ex);
             }
@@ -111,7 +130,7 @@ namespace VRAMLift {
         static extern bool SetDefaultDllDirectories(uint flags);
         [DllImport("VRAMLift.Native.dll", CharSet = CharSet.Unicode, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         static extern int vl_generate(string pack, string trunk, string ple, string profile,
-                                      int mode, int count, int workers, int reserve, int tier, int after);
+                                      int mode, int count, int workers, int reserve, int tier, int after, int primary, int direct);
         static string Option(string key) { return Environment.GetEnvironmentVariable("VL_" + key); }
         static int Number(string key) { return Int32.Parse(Option(key), CultureInfo.InvariantCulture); }
         internal static int Worker() {
@@ -121,7 +140,7 @@ namespace VRAMLift {
                     if (!SetDefaultDllDirectories(0x0200 | 0x0800)) throw new System.ComponentModel.Win32Exception();
                     result = vl_generate(Option("PACK"), Option("TRUNK"), Option("PLE"), Option("PROFILE"),
                                          Number("MODE"), Number("COUNT"), Number("WORKERS"),
-                                         Number("RESERVE"), Number("TIER"), Number("AFTER"));
+                                         Number("RESERVE"), Number("TIER"), Number("AFTER"), Number("PRIMARY"), Number("DIRECT"));
                 } catch (Exception ex) {
                     using (var f = new FileStream("error.log", FileMode.CreateNew, FileAccess.Write))
                     using (var w = new StreamWriter(f)) w.WriteLine(ex.ToString());

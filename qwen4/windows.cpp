@@ -5,6 +5,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <cuda_runtime_api.h>
+#include "strata/vramlift_q4/graph_check.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -42,13 +43,17 @@ void check(cudaError_t rc) {
 extern "C" __declspec(dllexport) int __cdecl vl_generate(
         const wchar_t* pack, const wchar_t* trunk, const wchar_t* ple,
         const wchar_t* profile, int mode, int tokens, int workers,
-        int reserve_mib, int tier_mib, int after) {
-    if (mode < 0 || mode > 3 || tokens < 1 || tokens > 1024 ||
+        int reserve_mib, int tier_mib, int after, int primary, int direct) {
+    if (mode < 0 || mode > 3 || primary < 0 || primary > 10240 || (direct != 0 && direct != 1) || tokens < 1 || tokens > 1024 ||
         workers < 1 || workers > 64 || reserve_mib < 512 || reserve_mib > 4096 ||
         tier_mib < 2 || tier_mib > 2048 || after < 1 || after > 100) return 10;
-    FILE* log = nullptr;
-    if (freopen_s(&log, "stderr.log", "wbx", stderr) ||
-        freopen_s(&log, "stdout.log", "wbx", stdout)) return 11;
+    // The secure CRT variant denies concurrent readers. Exclusive creation
+    // still prevents clobbering any existing log in the per-run directory.
+#pragma warning(push)
+#pragma warning(disable:4996)
+    if (!std::freopen("stderr.log","wbx",stderr) || !std::freopen("stdout.log","wbx",stdout)) return 11;
+#pragma warning(pop)
+    std::setvbuf(stderr,nullptr,_IONBF,0);
     try {
         cudaDeviceProp gpu{};
         check(cudaSetDevice(0));
@@ -59,7 +64,15 @@ extern "C" __declspec(dllexport) int __cdecl vl_generate(
                      gpu.name, gpu.major, gpu.minor, free_vram >> 20, total_vram >> 20);
         if (free_vram < (size_t(reserve_mib + tier_mib + 2048) << 20))
             throw std::runtime_error("Insufficient free VRAM");
+        // 1.625 MiB per IQ4_XS/Q4_K expert plus a conservative allowance
+        // for the trunk, KV, workspaces and graph. Never shrink only one arm.
+        if (primary && free_vram < (size_t(reserve_mib + tier_mib + 3000) << 20) + size_t(primary)*1703936)
+            throw std::runtime_error("Insufficient free VRAM for fixed expert slots. Reduce the slot count.");
+        std::fprintf(stderr,"vramlift-config: primary=%d tier_mib=%d mode=%d direct=%d workers=%d\n",
+                     primary,tier_mib,mode,direct,workers);
+        if (mode != 0) vramlift::q4::graph_check(direct != 0);
         setting("STRATA_Q4_OPT", 1);
+        setting("VRAMLIFT_QWEN4_DIRECT", direct);
         setting("VRAMLIFT_QWEN4_ACCOUNT", 1);
         setting("VRAMLIFT_QWEN4_MIB", mode == 0 ? 0 : tier_mib);
         setting("VRAMLIFT_QWEN4_AFTER", after);
@@ -67,7 +80,7 @@ extern "C" __declspec(dllexport) int __cdecl vl_generate(
         std::vector<std::string> args = {
             "VRAMLift", "--pack", utf8(pack), "--native", utf8(trunk),
             "--native-dense-gguf", utf8(trunk), "--ple-gguf", utf8(ple),
-            "--expert-profile", utf8(profile), "--expert-cache", "auto",
+            "--expert-profile", utf8(profile), "--expert-cache", primary ? std::to_string(primary) : "auto",
             "--vram-reserve-mib", std::to_string(reserve_mib),
             "--pool-workers", std::to_string(workers), "--prefill", "128",
             "--max-context", "2048", "--kv", "fp16", "--greedy",

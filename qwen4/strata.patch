@@ -79,6 +79,35 @@
          native_down_rows_invariant(*nfmt, mjobs_[e].blob, hq, mjobs_[e].nt, mjobs_[e].out, r0, r1);
      else
          native_down_rows(*nfmt, mjobs_[e].blob, hq, mjobs_[e].nt, mjobs_[e].out, r0, r1);
+--- a/engine/src/core/verify.cpp
++++ b/engine/src/core/verify.cpp
+@@ -18,6 +18,7 @@
+ #include "strata/core/doorbell_res.hpp"
+ #include "strata/kernels/gfx_arch.hpp"
+ #include "strata/core/verify.hpp"
++#include "strata/vramlift_q4/graph.hpp"
+ #include "strata/core/r9700_q4.hpp"
+ #include "strata/core/kqp_parallel.hpp"
+ #include "strata/core/r9700_q4_draft.hpp"
+@@ -4921,6 +4922,10 @@
+                               hits_.cache_base, slot_off_d_, (long long) hits_.blob,
+                               plan_ + (size_t) grp * (size_t) (plan_i32_ + 16), (long long) max_t_ * K, skip_ + grp,
+                               ring, cs, nullptr, peer_autonomous_);
++            // Produce the optional CPU-routed gate/up rows BEFORE publishing
++            // this layer. No other command queue is required to serve a ring.
++            if (T == 1 && n == 1 && N == 2048 && K == 8 && g.n_expert == 256 && !dev_pcie)
++                ::vramlift::q4::graph_layer((int) l, xm, ids_ + tb * K, cs);
+ #if defined(STRATA_USE_HIP)
+             if (g_doorbell_store && !dev_pcie)   // #649 A/B: the step's ring stored, not incremented over PCIe
+                 doorbell_publish_value(xm, ids_ + tb * K, w_ + tb * K, (int64_t) n * N, (int64_t) n * K, m_x_ + tb * N,
+@@ -6758,6 +6763,7 @@
+     // Layer splits keep their existing STRATA_SELECT_LONG choice on every stage.
+     sel_long_ = select_graph(pos0, T, true);
+     if (!capture(T, err)) return false;
++    if (!pre) ::vramlift::q4::graph_begin(T);
+     if (has_active_tree()) {
+         if (!capture_commit_tree(err)) return false;
+     } else {
 --- a/engine/src/core/expert_source.cpp
 +++ b/engine/src/core/expert_source.cpp
 @@ -1,5 +1,6 @@

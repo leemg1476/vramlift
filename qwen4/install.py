@@ -12,10 +12,11 @@ INPUTS = {
     "include/strata/kernels/cpu/pool.hpp": "d230dcc68048421505d8efa09e32ceea6a7eafdd3272d299290d850ba992d152",
     "include/strata/core/expert_source.hpp": "cea736b356b683ec3d3615321f113590c52588dec17ba9e5226ffcf40b169abb",
     "src/kernels/cpu/pool.cpp": "8cfc787f54d9fab0bd4d984cf0c7bde9c7444e6e9e5b1d7dc9da05efd78f6bd0",
+    "src/core/verify.cpp": "9893629705e73a3516e6a2fece0cdec3ce6ca4aa407bbb8f74361abdfb7404b9",
     "src/core/expert_source.cpp": "cc0f71fa03dc22844533a91b31e6b20ebe97aa0b3d7f4a9787d3daa5fe9397f9",
     "src/program/generate.cpp": "c8f2e465f72cfd75a405b4aa752df497fb9344544092dc044c2ae31f6a43ab18",
 }
-HEADERS = "job.hpp dot.cuh pack.hpp device.hpp device.cuh down.hpp cache.hpp hook.hpp".split()
+HEADERS = "job.hpp dot.cuh pack.hpp device.hpp graph.hpp graph_check.hpp device.cuh down.hpp cache.hpp hook.hpp".split()
 SOURCES = "cache.cpp device.cu down.cpp strata.cmake parity.cpp integration.cpp windows.cpp".split()
 
 

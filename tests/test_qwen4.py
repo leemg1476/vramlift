@@ -107,6 +107,16 @@ class Qwen4Comparison(unittest.TestCase):
     tier = "vramlift: candidates=8 admission_reads=200 gu_hits=3 gu_checks=1 " \
            "gu_avoided=500 down_extra=-20 failed=0\n"
 
+    def test_matched_slots_and_lengths(self):
+        log = "strata generate: expert cache 4096 slots, 6.50 GiB of VRAM; policy is\n"
+        a = compare.parse_run(self.stdout, log + self.stats, patched=False)
+        self.assertEqual(compare.require_matched([a, a, a], 3, 4096), 4096)
+        for other in (dict(a, primary_slots=4080), dict(a, ids=[1]), {"ids": a["ids"]}):
+            with self.assertRaises(ValueError):
+                compare.require_matched([a, a, other], 3, None)
+        with self.assertRaises(ValueError):
+            compare.require_matched([a, a, a], 3, 4080)
+
     def test_accounting(self):
         base = compare.parse_run(self.stdout, self.stats, patched=False)
         self.assertEqual(base["cpu_expert_logical_bytes"], 1700)

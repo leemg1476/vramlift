@@ -14,17 +14,79 @@
 
 namespace vramlift::q4 {
 namespace {
-bool inject_error = false;
+bool inject_error = false, simulate_graph = false;
+struct Host;
+Host* backend = nullptr;
 struct Host final : Device {
     std::vector<Byte> storage;
     float out[8*rows]{};
-    explicit Host(size_t bytes) : storage(bytes) {}
+    struct PanelRef {
+        int key, type;
+        size_t offset;
+        bool direct;
+        unsigned available;
+    };
+    std::vector<PanelRef> panels;
+    unsigned window = 0;
+    bool in_callback = false;
+    mutable float frame[8][rows]{};
+    explicit Host(size_t bytes) : storage(bytes) { backend = this; }
+    ~Host() override { if (backend == this) backend = nullptr; }
+    bool attach() override { return simulate_graph; }
+    void publish(int key, int type, size_t offset, std::vector<Byte>&& bytes, bool direct) override {
+        if (!simulate_graph) return Device::publish(key,type,offset,std::move(bytes),direct);
+        if (offset > capacity() || bytes.size() > capacity()-offset) throw std::out_of_range("publication");
+        std::memcpy(storage.data()+offset,bytes.data(),bytes.size());
+        panels.push_back({key,type,offset,direct,window+1});
+    }
+    const float* lookup(int key, int type, size_t offset, const void* a) const override {
+        for (const auto& p : panels) {
+            if (window < p.available || p.key != key || p.offset != offset || p.type != type) continue;
+            Q8 x[blocks];
+            std::memcpy(x,a,sizeof(x));
+            const auto* data = storage.data()+offset;
+            // Dummy graph inputs are restricted to two experts at each layer.
+            float* result = frame[key%8];
+            const auto model = Model(type);
+            for (int row = 0; row < rows; ++row) {
+                if (p.direct) {
+                    if (type != IQ4) throw std::runtime_error("direct format");
+                    const Byte* w = data+row*blocks*136;
+                    Partial sum[8]{};
+                    for (int b = 0; b < blocks; ++b, w += 136) {
+                        for (int lane = 0; lane < 8; ++lane) {
+                            int dot = 0;
+                            for (int g = 0; g < 8; ++g)
+                                for (int j = 0; j < 4; ++j) {
+                                    int i = g*32+lane*4+j;
+                                    int v = iq_value(code(w,type,i)), q8 = x[b].q[i];
+                                    if (q8 == -128 && v < 0) v = -v;
+                                    dot += v*q8*iq_scale(w,g);
+                                }
+                            sum[lane].sum = madd(half_value(w)*x[b].d,float(dot),sum[lane].sum);
+                        }
+                    }
+                    for (int d = 4; d; d /= 2)
+                        for (int i = 0; i < d; ++i) sum[i].sum += sum[i+d].sum;
+                    result[row] = sum[0].sum;
+                } else {
+                    result[row] = type == IQ4 ? host_dot<IQ4>(data,row,x,model.decode)
+                                : type == Q4 ? host_dot<Q4>(data,row,x,model.decode)
+                                : host_dot<Q5>(data,row,x,model.decode);
+                }
+            }
+            return result;
+        }
+        return nullptr;
+    }
     size_t capacity() const override { return storage.size(); }
     void upload(size_t offset, const Byte* src, size_t n) override {
+        if (simulate_graph && in_callback) throw std::runtime_error("upload during callback");
         if (offset+n > capacity()) throw std::out_of_range("device overflow");
         std::memcpy(storage.data()+offset, src, n);
     }
     const float* evaluate(int type, const size_t* offsets, int n, const void* src) override {
+        if (simulate_graph && in_callback) throw std::runtime_error("evaluate during callback");
         const auto model = Model(type);
         Q8 x[blocks];
         std::memcpy(x, src, sizeof(x));
@@ -113,7 +175,11 @@ void check(const std::string& dir, int l, cpu::ExpertPool& pool, Cache& cache, P
             jobs[e].vl.id = e;
             jobs[e].out[0] = actual[e];
         }
+        expect(backend != nullptr,"mock backend missing");
+        ++backend->window;
+        backend->in_callback = true;
         cache.prepare(l,fmt,jobs,count,arithmetic);
+        backend->in_callback = false;
         pool.run_split_multi_native(fmt,jobs,count,arithmetic);
         expect(!std::memcmp(expected, actual, sizeof(actual)), "ExpertPool mismatch");
         ++visits;
@@ -121,11 +187,12 @@ void check(const std::string& dir, int l, cpu::ExpertPool& pool, Cache& cache, P
             // Two MiB fits the first peer but cannot fit both. At the default
             // admission threshold the first two visits must stay native.
             const auto& hot = jobs[0].vl;
-            expect(bool(hot.ff) == (visits >= 3), "incorrect admission threshold");
+            const int first = simulate_graph ? 4 : 3;
+            expect(bool(hot.ff) == (visits >= first), "incorrect admission threshold");
             expect(!jobs[1].vl.ff && !jobs[1].vl.down, "arena budget exceeded");
-            expect(bool(hot.down) == (probe == Probe::Zero && visits >= 4),
+            expect(bool(hot.down) == (probe == Probe::Zero && visits >= first+1),
                    "incorrect lazy down admission");
-            if (visits == 5) {
+            if (visits == first+2) {
                 expect(hot.counters && !hot.counters->failed.load(), "tier disabled");
                 if (probe == Probe::Zero)
                     expect(hot.counters->down_rows == 2*width, "sparse down not used");
@@ -193,13 +260,25 @@ int main(int argc, char** argv) try {
         expect(bool(cache), "cannot initialize small tier");
         check(argv[1],19,pool,*cache,probe,iq4);
     }
+    simulate_graph = true;
+    for (const char* direct : {"0","1"}) {
+        if (!iq4 && direct[0] == '1') continue;
+        set_option("VRAMLIFT_QWEN4_DIRECT",direct);
+        for (Probe probe : {Probe::Dense, Probe::Zero}) {
+            auto cache = reserve();
+            expect(bool(cache),"cannot initialize graph simulator");
+            check(argv[1],19,pool,*cache,probe,iq4);
+        }
+    }
+    simulate_graph = false;
+    set_option("VRAMLIFT_QWEN4_DIRECT", "0");
     set_option("VRAMLIFT_QWEN4_AFTER", "1");
     auto broken = reserve();
     expect(bool(broken), "cannot initialize test tier");
     inject_error = true;
     check(argv[1],0,pool,*broken,Probe::Fault,iq4);
     std::cout << "PASS: ExpertPool, synchronous and asynchronous admission, "
-                 "mapped roles, budget, dense/sparse fallback, injected error\n";
+                 "mapped roles, delayed graph publication, budget, dense/sparse fallback, injected error\n";
     return 0;
 } catch (const std::exception& ex) {
     std::cerr << ex.what() << '\n';

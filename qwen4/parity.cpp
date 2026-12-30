@@ -3,6 +3,9 @@
 #include "down.hpp"
 #include "pack.hpp"
 #include "device.hpp"
+#ifdef VL_TEST_CUDA
+#include "graph_check.hpp"
+#endif
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -191,6 +194,8 @@ int main(int argc, char** argv) try {
     if (argc != 2 && !iq4) throw std::runtime_error("expected sample directory [--iq4-xs]");
     std::unique_ptr<vramlift::q4::Device> gpu;
 #ifdef VL_TEST_CUDA
+    vramlift::q4::graph_check(false);
+    vramlift::q4::graph_check(true);
     gpu = vramlift::q4::make_device(16u << 20);
     std::cerr << "CUDA gate/up and AVX2 down\n";
 #else
